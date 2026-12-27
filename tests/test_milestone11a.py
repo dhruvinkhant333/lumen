@@ -112,14 +112,11 @@ class Milestone11ATests(unittest.TestCase):
         store = MemoryStore(self.cfg.memory_db_path)
         try:
             en_rows = store.list_fillers(entity_id="aria", lang="en")
-            hi_rows = store.list_fillers(entity_id="aria", lang="hinglish")
             self.assertGreaterEqual(len(en_rows), 5)
-            self.assertGreaterEqual(len(hi_rows), 8)
             en_texts = {r["text"] for r in en_rows}
-            hi_texts = {r["text"] for r in hi_rows}
             self.assertIn("Hold on, let me think...", en_texts)
-            self.assertIn("Ruko, sochne do...", hi_texts)
-            self.assertIn("Ready... 1, 2, 3... boom!", hi_texts)
+            self.assertIn("One sec...", en_texts)
+            self.assertTrue(all(r["lang"] == "en" for r in store.list_fillers(entity_id="aria")))
 
             # Without cached PCM files, pick_filler must return None.
             self.assertIsNone(pick_filler(store, "aria", "Explain Python decorators please", "en", [], voice_id="en-IN-NeerjaNeural", cache_dir=self.cache_dir))
@@ -203,7 +200,7 @@ class Milestone11ATests(unittest.TestCase):
                 "topics": ["python"],
                 "lessons": [],
                 "new_fillers": [
-                    {"lang": "hinglish", "mood": "thinking", "text": "Arre ek minute...", "confidence": 0.85},
+                    {"lang": "en", "mood": "thinking", "text": "Give me a moment...", "confidence": 0.85},
                     {"lang": "en", "mood": "playful", "text": "Way too many words inside this filler phrase", "confidence": 0.99},
                 ],
                 "expression_notes": [
@@ -214,7 +211,7 @@ class Milestone11ATests(unittest.TestCase):
             res = consolidate_session(store, _FakeExprOllama("", reflect), sid, on_filler_learned=learned.append)
             self.assertEqual(res["status"], "ok")
             self.assertEqual(len(res["fillers_saved"]), 1)
-            self.assertEqual(res["fillers_saved"][0]["text"], "Arre ek minute...")
+            self.assertEqual(res["fillers_saved"][0]["text"], "Give me a moment...")
             self.assertEqual(len(learned), 1)
             self.assertEqual(len(res["expression_notes_saved"]), 1)
             self.assertTrue(res["expression_notes_saved"][0]["topic_key"].startswith("expr_"))

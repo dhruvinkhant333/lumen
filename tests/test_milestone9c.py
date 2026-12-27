@@ -38,7 +38,7 @@ class TestMilestone9C(unittest.TestCase):
         self.root = Path(self._tmp.name) / "ws"
         self.root.mkdir()
         (self.root / "companion.json").write_text('{"persona": {"name": "Aria"}}', encoding="utf-8")
-        self.cfg = Config(workspace_root=self.root)
+        self.cfg = Config(workspace_root=self.root, feature_worlds_3d=True)
         self.srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0)
         self.srv.bridge.scheduler.stop()
         self.port = self.srv.server_address[1]

@@ -19,6 +19,7 @@ DEFAULT_OUT = REPO_ROOT / "benchmarks" / "scorecard_latest.json"
 BANNED_CLICHES = (
     "how can i help", "what's on your mind", "take a deep breath",
     "got it.", "ready for the next one?", "i don't have hands",
+    "per your rules", "no emojis allowed", "as an ai",
 )
 
 # 18 fixed English-first HOLDOUT cases (NEVER include in training exports):
@@ -96,6 +97,13 @@ def grade_reply(case: dict[str, Any], reply_text: str, prev_replies: list[str] |
         if op in prev_ops:
             repeated = True
             reasons.append(f"repeat_opener:{op}")
+    # Consecutive '?' spam check
+    if txt.endswith("?") and prev_replies and str(prev_replies[-1] or "").strip().endswith("?"):
+        reasons.append("question_spam")
+    # Date-parroting on non-time prompts
+    if not re.search(r"\b(?:time|date|day|today|tomorrow|year|month|afternoon|morning|evening|tonight|clock)\b", str(case.get("prompt") or ""), re.IGNORECASE):
+        if re.search(r"\b(?:202[5-9]|december|january|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b", low):
+            reasons.append("date_parrot")
     return {"id": case["id"], "passed": not reasons, "word_count": wc, "cliches": cliches, "repeated": repeated, "reasons": reasons}
 
 
@@ -120,42 +128,64 @@ def run_live(runs: int, skip_tts: bool, wav_dir: Path | None, out_path: Path) ->
     from assistant.life.vibe import analyze_turn_vibe, format_vibe_note
     from assistant.models.ollama_client import OllamaClient
     from assistant.ui.intent_router import route_turn_intent
-    from assistant.ui.server import build_anti_repetition_note, build_prompt_parts
+    from assistant.ui.server import build_anti_repetition_note, build_prompt_parts, resolve_tts_provider
     from assistant.voice.providers.edge_provider import EdgeTTSProvider
+    from assistant.voice.providers import kokoro_provider
 
     cfg = load_config()
     cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
     static_prefix = build_system_prompt(cfg)
-    router_ms: list[float] = []; ttft_ms: list[float] = []; llm_ms: list[float] = []; tps: list[float] = []; fa_ms: list[float] = []
+    router_ms: list[float] = []; ttft_ms: list[float] = []; llm_ms: list[float] = []; tps: list[float] = []; fa_ms: list[float] = []; tts_tot_ms: list[float] = []; total_to_audio_ms: list[float] = []
     cliche_total = repeat_total = passed_total = total_cases = piper_fallbacks = 0
-    provider = EdgeTTSProvider() if not skip_tts else None
+    tts_prov = resolve_tts_provider(cfg, "en") if not skip_tts else "none"
+    if not skip_tts and tts_prov == "kokoro" and kokoro_provider.is_available(cfg):
+        m_p, v_p = kokoro_provider.resolve_kokoro_paths(cfg)
+        kokoro_provider._get_kokoro(m_p, v_p)
+    provider = EdgeTTSProvider() if (not skip_tts and tts_prov == "edge") else None
     details: list[dict[str, Any]] = []
 
     for run_idx in range(max(1, runs)):
         history: list[dict[str, str]] = []; prev_replies: list[str] = []
         for case in HOLDOUT_CASES:
             t_r = time.monotonic()
-            route_turn_intent(cli, case["prompt"], [], [], is_voice_turn=False)
-            router_ms.append((time.monotonic() - t_r) * 1000.0)
+            route_turn_intent(cli, case["prompt"], [], [], is_voice_turn=False, worlds_3d=bool(cfg.feature_worlds_3d))
+            r_ms = (time.monotonic() - t_r) * 1000.0
+            router_ms.append(r_ms)
             vibe = analyze_turn_vibe(case["prompt"], history, time_slot="afternoon")
             sp, ds = build_prompt_parts(static_prefix, vibe_part=f"\n\n{format_vibe_note(vibe)}", anti_rep_part=(f"\n\n{n}" if (n := build_anti_repetition_note(history)) else ""))
             msgs = [{"role": "system", "content": sp + ds}, *history[-6:], {"role": "user", "content": case["prompt"]}]
-            t0 = time.monotonic(); first_t: float | None = None; toks = 0
-            def _on_tok(_t: str) -> None:
-                nonlocal first_t, toks
+            t0 = time.monotonic(); first_t: float | None = None; toks = 0; chunker = kokoro_provider.SentenceChunker(); s1_txt = ""; llm_s1_ms = -1.0
+            def _on_tok(tok_s: str) -> None:
+                nonlocal first_t, toks, s1_txt, llm_s1_ms
                 if first_t is None: first_t = (time.monotonic() - t0) * 1000.0
                 toks += 1
+                if not s1_txt:
+                    popped = chunker.feed(tok_s)
+                    if popped: s1_txt = popped[0]; llm_s1_ms = (time.monotonic() - t0) * 1000.0
             res = cli.chat_stream(msgs, think=False, on_token=_on_tok, repeat_penalty=1.14)
             dur_ms = (time.monotonic() - t0) * 1000.0
             reply = (res.content or "").strip() if res.ok else ""
             ttft_ms.append(first_t if first_t is not None else dur_ms)
             llm_ms.append(dur_ms)
             tps.append((toks / (dur_ms / 1000.0)) if dur_ms > 0 and toks else 0.0)
-            if provider is not None and reply:
+            if not skip_tts and reply:
                 t_a = time.monotonic()
                 try:
-                    provider.synthesize_pcm(reply, cfg)
-                    fa_ms.append((time.monotonic() - t_a) * 1000.0)
+                    if tts_prov == "kokoro":
+                        first_seg = s1_txt or (kokoro_provider.split_kokoro_sentences(reply) or [reply])[0]
+                        kokoro_provider.synthesize_pcm(first_seg, cfg)
+                        s1_ms = (time.monotonic() - t_a) * 1000.0
+                        fa_ms.append(s1_ms)
+                        eff_llm_s1 = llm_s1_ms if llm_s1_ms >= 0 else dur_ms
+                        total_to_audio_ms.append(r_ms + eff_llm_s1 + s1_ms)
+                        tail = reply[len(first_seg):].strip() if reply.startswith(first_seg) else ""
+                        for extra_s in (kokoro_provider.split_kokoro_sentences(tail) if tail else []):
+                            kokoro_provider.synthesize_pcm(extra_s, cfg)
+                        tts_tot_ms.append((time.monotonic() - t_a) * 1000.0)
+                    elif provider is not None:
+                        provider.synthesize_pcm(reply, cfg)
+                        d_a = (time.monotonic() - t_a) * 1000.0; fa_ms.append(d_a); tts_tot_ms.append(d_a)
+                        total_to_audio_ms.append(r_ms + dur_ms + d_a)
                 except Exception:
                     piper_fallbacks += 1
             g = grade_reply(case, reply, prev_replies)
@@ -166,18 +196,21 @@ def run_live(runs: int, skip_tts: bool, wav_dir: Path | None, out_path: Path) ->
 
     summary: dict[str, Any] = {
         "runs": runs, "total": total_cases, "passed": passed_total, "cliches": cliche_total, "repeats": repeat_total,
+        "tts_provider": tts_prov,
         "router_p50_ms": round(percentile(router_ms, 50), 1), "router_p95_ms": round(percentile(router_ms, 95), 1),
         "ttft_p50_ms": round(percentile(ttft_ms, 50), 1), "ttft_p95_ms": round(percentile(ttft_ms, 95), 1),
         "llm_p50_ms": round(percentile(llm_ms, 50), 1), "llm_p95_ms": round(percentile(llm_ms, 95), 1),
         "avg_tok_per_s": round(sum(tps) / len(tps), 1) if tps else 0.0,
         "tts_first_audio_p50_ms": round(percentile(fa_ms, 50), 1), "tts_first_audio_p95_ms": round(percentile(fa_ms, 95), 1),
+        "tts_total_p50_ms": round(percentile(tts_tot_ms, 50), 1), "tts_total_p95_ms": round(percentile(tts_tot_ms, 95), 1),
+        "total_to_audio_p50_ms": round(percentile(total_to_audio_ms, 50), 1), "total_to_audio_p95_ms": round(percentile(total_to_audio_ms, 95), 1),
         "piper_fallbacks": piper_fallbacks,
         "stt": _bench_wav_dir(wav_dir, cfg) if wav_dir and wav_dir.is_dir() else None,
         "details": details,
     }
     prev = json.loads(out_path.read_text(encoding="utf-8")) if out_path.is_file() else None
     print(f"Scorecard: {passed_total}/{total_cases} passed | cliches={cliche_total} repeats={repeat_total} | tok/s={summary['avg_tok_per_s']}")
-    print(f"Latency p50/p95 ms: router={summary['router_p50_ms']}/{summary['router_p95_ms']} ttft={summary['ttft_p50_ms']}/{summary['ttft_p95_ms']} llm={summary['llm_p50_ms']}/{summary['llm_p95_ms']} tts={summary['tts_first_audio_p50_ms']}/{summary['tts_first_audio_p95_ms']} fallbacks={piper_fallbacks}")
+    print(f"Latency p50/p95 ms: router={summary['router_p50_ms']}/{summary['router_p95_ms']} ttft={summary['ttft_p50_ms']}/{summary['ttft_p95_ms']} llm={summary['llm_p50_ms']}/{summary['llm_p95_ms']} tts_s1({tts_prov})={summary['tts_first_audio_p50_ms']}/{summary['tts_first_audio_p95_ms']} total_to_audio={summary['total_to_audio_p50_ms']}/{summary['total_to_audio_p95_ms']} fallbacks={piper_fallbacks}")
     if prev:
         print(f"Delta vs previous: pass={passed_total - int(prev.get('passed', 0)):+d} ttft_p50={summary['ttft_p50_ms'] - float(prev.get('ttft_p50_ms', 0)):+.1f}ms tok/s={summary['avg_tok_per_s'] - float(prev.get('avg_tok_per_s', 0)):+.1f}")
     out_path.parent.mkdir(parents=True, exist_ok=True)

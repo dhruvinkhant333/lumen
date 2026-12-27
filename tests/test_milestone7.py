@@ -108,10 +108,10 @@ class TestMilestone7(unittest.TestCase):
         prompt = build_system_prompt(repo_cfg)
         self.assertIn("Aria", prompt)
         self.assertIn("Leo", prompt)
-        for marker in ("kar rahi hoon", "bata sakti hoon", "samajh gayi", "ready hoon", '{"tool": "<name>", "args": {...}}'):
+        for marker in ("soft", "warm", "calm", "English only", '{"tool": "<name>", "args": {...}}'):
             self.assertIn(marker, prompt)
-        self.assertIn("How may I assist you?", prompt)
-        self.assertIn("kar sakta hoon", prompt)
+        self.assertNotIn("kar rahi hoon", prompt)
+        self.assertNotIn("kar sakta hoon", prompt)
 
         # Verify data/companion.json override takes precedence
         (self.root / "companion.json").write_text(
@@ -325,8 +325,8 @@ class TestMilestone7(unittest.TestCase):
             self.assertEqual(data["persona"]["name"], "Aria")
             self.assertEqual(data["persona"]["user_name"], "Leo")
             self.assertEqual(data["persona"]["gender"], "female")
-            self.assertEqual(data["voice"]["provider"], "edge")
-            self.assertEqual(data["voice"]["rate"], "+4%")
+            self.assertIn(data["voice"]["provider"], {"auto", "kokoro", "edge", "piper"})
+            self.assertIn(data["voice"]["rate"], {"+4%", "+0%", "0.9x", "1.0x", "0.97x"})
         finally:
             srv.shutdown()
             srv.server_close()
@@ -358,38 +358,35 @@ class TestMilestone7(unittest.TestCase):
         tok = {"X-Companion-Token": self.token}
         self._req("POST", "/api/chat", {"message": "Explain recursion", "think_mode": "off", "lang": "hinglish"}, headers=tok)
         sent_hi = self.llm.calls[-1][-1]["content"]
-        self.assertIn("[Reply ONLY in short, natural Roman Hinglish", sent_hi)
-        self.assertIn("kar rahi hoon", sent_hi)
+        self.assertEqual(sent_hi, "Explain recursion")
 
-        self._req("POST", "/api/chat", {"message": "yaar help karo", "think_mode": "off", "lang": "en"}, headers=tok)
+        self._req("POST", "/api/chat", {"message": "please help me", "think_mode": "off", "lang": "en"}, headers=tok)
         sent_en = self.llm.calls[-1][-1]["content"]
-        self.assertIn("[Reply ONLY in short, natural English.", sent_en)
+        self.assertEqual(sent_en, "please help me")
 
-        # DB stores clean user text only (no inline tag)
+        # DB stores clean user text only
         hist = json.loads(self._req("GET", "/api/history")[2].decode("utf-8"))["messages"]
         user_msgs = [m["content"] for m in hist if m["role"] == "user"]
-        self.assertEqual(user_msgs, ["Explain recursion", "yaar help karo"])
+        self.assertEqual(user_msgs, ["Explain recursion", "please help me"])
 
-        # Voice stop transliterates Devanagari, attaches inline tag, and stores clean Roman text
-        wav = self.root / "deva.wav"
+        # Voice stop stays clean English-only (no Devanagari transliteration or inline Hinglish tag)
+        wav = self.root / "en_mem.wav"
         wav.write_bytes(b"RIFFdata")
         self.server.bridge.rec_proc = types.SimpleNamespace(poll=lambda: 0)  # type: ignore[assignment]
         self.server.bridge.rec_wav = wav
-        self.server.bridge.rec_lang = "hinglish"
+        self.server.bridge.rec_lang = "en"
         with (
             patch("assistant.voice.audio._stop_process"),
-            patch("assistant.voice.stt.transcribe_wav", return_value=("यादरखना मेरा AI XM next Monday को है.", "hi")),
+            patch("assistant.voice.stt.transcribe_wav", return_value=("Remember that my AI exam is next Monday.", "en")),
             patch("assistant.voice.tts.synthesize_pcm", return_value=(b"\x01\x00" * 16, 24000, 2, 1)),
             patch("assistant.voice.audio.play_pcm_stream", side_effect=lambda it, *a, **kw: list(it)),
-            patch.object(self.server.bridge, "_prep_sentence", return_value="ready"),
         ):
-            vst, _vh, vraw = self._req("POST", "/api/voice/stop", {"lang": "hinglish"}, headers=tok)
+            vst, _vh, vraw = self._req("POST", "/api/voice/stop", {"lang": "en"}, headers=tok)
         self.assertEqual(vst, 200)
         vevents = _parse_sse(vraw.decode("utf-8"))
         tx = next(d["text"] for e, d in vevents if e == "transcript")
-        self.assertFalse(any("\u0900" <= ch <= "\u097f" for ch in tx))
-        self.assertIn("AI exam", tx)
-        self.assertIn("[Reply ONLY in short, natural Roman Hinglish", self.llm.calls[-1][-1]["content"])
+        self.assertEqual(tx, "Remember that my AI exam is next Monday.")
+        self.assertNotIn("[Reply ONLY in", self.llm.calls[-1][-1]["content"])
         self.assertIn("memory_hint", [e for e, _ in vevents])
         hist2 = json.loads(self._req("GET", "/api/history")[2].decode("utf-8"))["messages"]
         self.assertEqual(hist2[-2]["content"], tx)

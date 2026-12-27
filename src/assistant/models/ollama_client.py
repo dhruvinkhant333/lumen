@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -186,6 +187,24 @@ class OllamaClient:
             response_format=fmt, temperature=temperature, num_predict=num_predict,
         )
         return self._execute(payload, m, lambda p: self._post_chat(p, timeout_s=timeout_s))
+
+    def warmup_async(self, keep_alive: str = "10m") -> bool:
+        """Send a tiny loopback /api/generate keep_alive ping in a daemon thread to avoid cold-load Turn 1."""
+        if not self._is_loopback():
+            return False
+
+        def _ping() -> None:
+            body = json.dumps({"model": self.model, "prompt": "", "keep_alive": keep_alive, "stream": False}).encode("utf-8")
+            req = Request(f"{self.endpoint}/api/generate", data=body, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=20.0):
+                    pass
+                print(f"[LLM] ollama pre-warmed ({self.model})", flush=True)
+            except _CLIENT_ERRORS as exc:
+                print(f"[LLM] ollama pre-warm skipped ({type(exc).__name__})", flush=True)
+
+        threading.Thread(target=_ping, name="ollama-prewarm", daemon=True).start()
+        return True
 
     def chat_stream(
         self,

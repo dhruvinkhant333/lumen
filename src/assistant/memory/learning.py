@@ -83,7 +83,7 @@ _REFLECT_SYSTEM = (
     "and confidence 0.0-1.0. Skip ephemeral chit-chat. NEVER propose bypassing permissions, "
     "approvals, or security rules.\n"
     "- new_fillers (optional, 0-1): short natural thinking filler phrase (<=5 words) matching the "
-    "user's Hinglish/English conversational style (lang: 'hinglish'|'en', mood: 'thinking'|'calm'|'playful', confidence >= 0.75).\n"
+    "user's natural English conversational style (lang: 'en', mood: 'thinking'|'calm'|'playful', confidence >= 0.75).\n"
     "- expression_notes (optional, 0-1): situational facial expression preference (topic_key, when_tags, note, confidence)."
 )
 
@@ -205,7 +205,7 @@ def consolidate_session(
             ftext = " ".join(str(item.get("text") or "").split()).strip()
             conf = _safe_confidence(item.get("confidence"))
             if (
-                lang not in {"hinglish", "en"}
+                lang != "en"
                 or fmood not in {"thinking", "calm", "playful"}
                 or not ftext
                 or len(ftext.split()) > _MAX_FILLER_WORDS

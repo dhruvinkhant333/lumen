@@ -84,7 +84,7 @@ class TestVoiceModules(unittest.TestCase):
 
     def test_select_voice_language_fallback_and_missing(self) -> None:
         self.assertEqual(Path(self.cfg.en_voice_model).name, EN_MODEL)
-        self.assertEqual(Path(self.cfg.hi_voice_model).name, HI_MODEL)
+        self.assertEqual(Path(self.cfg.hi_voice_model).name, EN_MODEL)
         self.assertTrue(self.cfg.whisper_model)
         with self.assertRaises(TTSError) as missing:
             select_voice_path("Hello", self.models_dir)

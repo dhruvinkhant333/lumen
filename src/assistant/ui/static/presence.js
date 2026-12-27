@@ -288,6 +288,15 @@ class PresenceController {
     this._audio = Math.max(0, Math.min(1, Number(level) || 0));
     if (this._vrm) this._vrm.setAudioLevel(this._audio);
   }
+  setVisemes(visemes) {
+    if (this._vrm && typeof this._vrm.setVisemes === "function") this._vrm.setVisemes(visemes);
+  }
+  pushVisemes(visemes) {
+    if (this._vrm && typeof this._vrm.pushVisemes === "function") this._vrm.pushVisemes(visemes);
+  }
+  setUserTyping(on) {
+    if (this._vrm && typeof this._vrm.setUserTyping === "function") this._vrm.setUserTyping(on);
+  }
   setExpression(name, blend = null, opts = {}) {
     this._expr = { name: String(name || "neutral"), blend };
     if (this._vrm) this._vrm.setExpression(this._expr.name, blend, opts);

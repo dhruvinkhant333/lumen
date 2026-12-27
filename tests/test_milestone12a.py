@@ -71,18 +71,18 @@ class Milestone12ATests(unittest.TestCase):
             return exc.code, exc.read()
 
     def test_vibe_engine_classification_and_continuity(self) -> None:
-        for txt in ("I'm so tired today", "yaar dimag kharab ho gaya", "thak gaya hoon bahut", "feeling stressed"):
+        for txt in ("I'm so tired today", "feeling exhausted right now", "rough day honestly", "feeling stressed"):
             got = analyze_turn_vibe(txt, [], "night")
             self.assertEqual(got["vibe"], "warm_care", txt)
             self.assertEqual(got["prosody_style"], "warm_care", txt)
             self.assertIn("warm_care", format_vibe_note(got))
 
-        for txt in ("hello", "kya kar rahi ho?", "bored hoon yaar", "haha nice try"):
+        for txt in ("hello", "hey there", "bored today", "haha nice try"):
             got = analyze_turn_vibe(txt, [], "evening")
             self.assertEqual(got["vibe"], "playful_tease", txt)
-            self.assertEqual(got["expression_hint"], "teasing_smirk", txt)
+            self.assertEqual(got["expression_hint"], "soft_smile", txt)
 
-        for txt in ("explain how gradient descent works", "getting a Python error in my code", "dict aur list mein farak samjhao"):
+        for txt in ("explain how gradient descent works", "getting a Python error in my code", "compare dict and list"):
             got = analyze_turn_vibe(txt, [], "afternoon")
             self.assertEqual(got["vibe"], "focused_sharp", txt)
             self.assertEqual(got["prosody_style"], "focused", txt)
@@ -204,26 +204,19 @@ class Milestone12ATests(unittest.TestCase):
         self.assertIn("worlds-controls-wrap", html)
         self.assertIn("syncStageMode", settings)
         self.assertIn('data-stage-mode="portrait"] .anchor-markers', css)
-        # English-first default pill active while Auto remains selectable
-        self.assertIn('data-lang="auto"', html)
-        self.assertIn('class="mini-seg active" data-lang="en">EN</button>', html)
+        # Pure English-only base: Reply Language pill row removed from Settings
+        self.assertNotIn("data-lang=", html)
+        self.assertIn("voice-provider-select", html)
 
     def test_auto_language_mirror_and_explicit_override(self) -> None:
         from assistant.ui.server import resolve_reply_language
 
-        # Explicit request overrides manual EN/Hinglish pill for that turn
-        self.assertEqual(resolve_reply_language("hinglish me sunao ab", "en"), "hinglish")
-        self.assertEqual(resolve_reply_language("explain this in hindi please", "en"), "hinglish")
+        # Pure English-only base always resolves to 'en' regardless of legacy flags.
+        self.assertEqual(resolve_reply_language("hinglish me sunao ab", "en"), "en")
+        self.assertEqual(resolve_reply_language("explain this in hindi please", "en"), "en")
         self.assertEqual(resolve_reply_language("reply in english please", "hinglish"), "en")
-
-        # Auto mirrors user message language automatically
-        self.assertEqual(resolve_reply_language("yaar tum kya kar rahi ho", "auto"), "hinglish")
-        self.assertEqual(resolve_reply_language("tum bolo me type karta hu", "auto"), "hinglish")
         self.assertEqual(resolve_reply_language("Explain how transformers work.", "auto"), "en")
-        self.assertEqual(resolve_reply_language("Hello, busy thi kya", "auto", detected_stt_lang="hi"), "hinglish")
-
-        # Manual pill still respected when no explicit override phrase
-        self.assertEqual(resolve_reply_language("hello there", "hinglish"), "hinglish")
+        self.assertEqual(resolve_reply_language("hello there", "hinglish"), "en")
         self.assertEqual(resolve_reply_language("hello there", "en"), "en")
 
     def test_typed_voice_mode_toggle_and_persistence_in_session(self) -> None:
@@ -290,7 +283,7 @@ class Milestone12ATests(unittest.TestCase):
         db = MemoryStore(self.cfg.memory_db_path)
         try:
             # Seed a 5-word filler with closer duration and a 3-word filler
-            rows = db.list_fillers(entity_id="aria", lang="hinglish", status="active", limit=50)
+            rows = db.list_fillers(entity_id="aria", lang="en", status="active", limit=50)
             self.assertTrue(rows)
             for r in rows:
                 p = filler_cache_path("en-IN-NeerjaNeural", r["text"], cache_dir)
@@ -319,18 +312,10 @@ class Milestone12ATests(unittest.TestCase):
         from assistant.cli import build_system_prompt
 
         prompt = build_system_prompt(self.cfg)
-        for banned in (
-            "Take a deep breath",
-            "You're welcome to",
-            "Sounds like you've been",
-            "let your shoulders drop",
-            "I'm listening",
-            "How can I help?",
-            "What's on your mind?",
-        ):
-            self.assertIn(banned, prompt)
-        # Non-neutral expression hint on Hinglish casual banter for voice prosody modulation
-        self.assertEqual(analyze_turn_vibe("tum bolo me type karta hu", [], "night")["expression_hint"], "teasing_smirk")
+        self.assertIn("never act like a butler or therapist", prompt.lower())
+        self.assertIn("soft", prompt.lower())
+        # Non-neutral expression hint on casual chat for voice prosody modulation
+        self.assertEqual(analyze_turn_vibe("hey there friend", [], "night")["expression_hint"], "soft_smile")
 
         # Quoted stock opener words must NOT remain in vibe.py or built-in Aria persona
         vibe_src = (REPO_ROOT / "src" / "assistant" / "life" / "vibe.py").read_text(encoding="utf-8")
@@ -390,7 +375,7 @@ class Milestone12ATests(unittest.TestCase):
         from assistant.ui.server import resolve_reply_language
 
         deva_msg = "तुम बोलो मैं टाइप करता हूँ"
-        self.assertEqual(resolve_reply_language(deva_msg, "auto"), "hinglish")
+        self.assertEqual(resolve_reply_language(deva_msg, "auto"), "en")
         self.assertTrue(detect_typed_voice_mode(deva_msg))
         self.assertFalse(detect_typed_voice_mode("अब सिर्फ टेक्स्ट करो"))
 
@@ -403,8 +388,8 @@ class Milestone12ATests(unittest.TestCase):
             def chat_stream(self, msgs, think=False, on_token=None, on_thinking=None, repeat_penalty=None):
                 captured["msgs"] = msgs
                 if on_token:
-                    on_token("Done, tum type karo — main bolti hoon.")
-                return OllamaResult(ok=True, content="Done, tum type karo — main bolti hoon.")
+                    on_token("Okay, you type and I will speak.")
+                return OllamaResult(ok=True, content="Okay, you type and I will speak.")
 
         self.srv.bridge._client_override = _FakeLLM()
         spoke: list[str] = []
@@ -413,8 +398,8 @@ class Milestone12ATests(unittest.TestCase):
         self.assertTrue(self.srv.bridge.typed_voice_mode)
         self.assertEqual(len(spoke), 1)
         lang_sys = captured["msgs"][-2]["content"]
-        self.assertIn("Roman-script Hinglish", lang_sys)
-        self.assertIn("sun rahi hoon", lang_sys)
+        self.assertIn("English only", lang_sys)
+        self.assertNotIn("Roman-script Hinglish", lang_sys)
 
     def test_minimal_composer_controls_moved_to_settings_and_voice_think_fast(self) -> None:
         from assistant.cli import should_think_voice
@@ -431,9 +416,9 @@ class Milestone12ATests(unittest.TestCase):
         self.assertNotIn("data-think=", form_html)
         self.assertNotIn("data-lang=", form_html)
         self.assertNotIn("panel-footer", html)
-        # Both controls live inside Settings -> Assistant along with KB info
+        # Thinking Mode lives inside Settings -> Assistant along with KB info (no Reply Language pill)
         self.assertIn("data-think=", asst_html)
-        self.assertIn("data-lang=", asst_html)
+        self.assertNotIn("data-lang=", asst_html)
         self.assertIn('id="info-kb"', asst_html)
 
         # Voice auto-think stays fast (False) on casual/simple queries; True only on deep coding/math/debug
@@ -464,14 +449,6 @@ class Milestone12ATests(unittest.TestCase):
                 p.write_bytes(b"\x01\x00" * (24 * 3200))
 
             for _ in range(5):
-                picked_hi = pick_tuned_filler(
-                    db, "aria", "complex_query", "hinglish", "samjhao", [],
-                    voice_id="en-IN-NeerjaNeural", cache_dir=cache_dir, provider="edge",
-                )
-                self.assertIsNotNone(picked_hi)
-                self.assertEqual(picked_hi["lang"], "hinglish")
-                self.assertNotIn("got it, leo", str(picked_hi["text"]).lower())
-
                 picked_en = pick_tuned_filler(
                     db, "aria", "complex_query", "en", "explain", [],
                     voice_id="en-IN-NeerjaNeural", cache_dir=cache_dir, provider="edge",

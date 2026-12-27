@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-_ALLOWED_LANGUAGES = {None, "en", "hi"}
+_ALLOWED_LANGUAGES = {"en"}
 _MODEL_CACHE: dict[str, Any] = {}
 
 
@@ -50,17 +50,18 @@ def _load_model(model_size: str) -> Any:
 def transcribe_wav(
     wav_path: str | Path,
     model_size: str = "small",
-    language: str | None = None,
+    language: str | None = "en",
     beam_size: int = 1,
     initial_prompt: str | None = None,
     condition_on_previous_text: bool = False,
     repetition_penalty: float = 1.15,
     no_repeat_ngram_size: int = 2,
 ) -> tuple[str, str]:
-    """Transcribe a WAV file locally and return (transcript, detected_language)."""
-    if language not in _ALLOWED_LANGUAGES:
+    """Transcribe a WAV file locally in English and return (transcript, 'en')."""
+    eff_lang = "en" if language is None else str(language).strip().lower()
+    if eff_lang not in _ALLOWED_LANGUAGES:
         raise STTError(
-            f"Unsupported language {language!r}. Expected one of: None, 'en', 'hi'."
+            f"Unsupported language {language!r}. English-only mode expects 'en'."
         )
     path = Path(wav_path)
     if not path.exists():
@@ -68,7 +69,7 @@ def transcribe_wav(
 
     model = _load_model(model_size)
     core_kwargs: dict[str, Any] = {
-        "language": language,
+        "language": "en",
         "vad_filter": True,
         "beam_size": beam_size,
     }
@@ -90,5 +91,5 @@ def transcribe_wav(
     segments, info = model.transcribe(str(path), **core_kwargs)
     parts = [text for seg in segments if (text := seg.text.strip())]
     transcript = " ".join(parts)
-    detected = getattr(info, "language", None) or language or "unknown"
+    detected = "en"
     return transcript, detected

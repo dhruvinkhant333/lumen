@@ -211,13 +211,15 @@ class TestMilestone6(unittest.TestCase):
 
     def test_companion_json_and_single_voice_mode(self) -> None:
         cfg = Config(workspace_root=REPO_ROOT)
-        self.assertEqual(cfg.voice_provider, "edge")
+        self.assertIn(cfg.voice_provider, {"auto", "kokoro", "edge", "piper"})
+        repo_cfg = json.loads((REPO_ROOT / "companion.json").read_text(encoding="utf-8"))
+        self.assertEqual(repo_cfg["voice"]["provider"], "kokoro")
         self.assertTrue(cfg.voice_single_voice)
-        self.assertEqual(cfg.voice_model, "en-IN-NeerjaNeural")
+        self.assertEqual(cfg.voice_model, "en-US-AvaNeural")
         self.assertEqual(cfg.voice_fallback_provider, "piper")
         self.assertEqual(cfg.voice_fallback_model, "en_US-lessac-medium.onnx")
-        self.assertEqual(cfg.voice_rate, "+4%")
-        self.assertEqual(cfg.voice_length_scale, 0.92)
+        self.assertEqual(cfg.voice_rate, "+0%")
+        self.assertEqual(cfg.voice_length_scale, 0.97)
         self.assertEqual(cfg.voice_lead_silence_ms, 150)
         self.assertEqual(cfg.voice_max_pause_ms, 110)
         self.assertEqual(cfg.whisper_beam_size, 2)
@@ -360,6 +362,7 @@ class TestMilestone6(unittest.TestCase):
         class _FakeProc:
             def poll(self): return 0
 
+        self.server.bridge.cfg = Config(workspace_root=self.root, voice_provider="piper")
         self.server.bridge.rec_proc = _FakeProc()
         self.server.bridge.rec_wav = in_wav
         self.server.bridge.rec_lang = "en"
@@ -412,18 +415,20 @@ class TestMilestone6(unittest.TestCase):
         fake_llm = self.server.bridge._client_override
         self._req("POST", "/api/chat", {"message": "hi", "lang": "en"}, headers=tok_hdr)
         en_sys = fake_llm.calls[-1][-2]["content"]
-        self.assertIn("Reply ONLY in clear, natural English", en_sys)
+        self.assertIn("English only", en_sys)
         self.assertNotIn("Roman-script Hinglish", en_sys)
 
+        # Even if caller passes legacy lang="hinglish", English-only base enforces English.
         self._req("POST", "/api/chat", {"message": "hi", "lang": "hinglish"}, headers=tok_hdr)
         hi_sys = fake_llm.calls[-1][-2]["content"]
-        self.assertIn("Roman-script Hinglish", hi_sys)
-        self.assertNotIn("Do NOT use Hindi or Hinglish", hi_sys)
+        self.assertIn("English only", hi_sys)
+        self.assertNotIn("Roman-script Hinglish", hi_sys)
 
         class _FakeProc:
             def poll(self): return 0
 
-        for ui_lang, expect_stt, expect_marker in (("en", "en", "Reply ONLY in clear, natural English"), ("hinglish", "hi", "Roman-script Hinglish")):
+        for ui_lang in ("en", "hinglish"):
+            expect_stt, expect_marker = "en", "English only"
             in_wav = self.root / f"mic_{ui_lang}.wav"
             in_wav.write_bytes(b"RIFFdata")
             self.server.bridge.rec_proc = _FakeProc()

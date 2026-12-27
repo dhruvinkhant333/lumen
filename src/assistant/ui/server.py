@@ -32,75 +32,42 @@ _MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
 EmitFn = Callable[[str, dict[str, Any]], None]
 
 _LANG_RULES = {
-    "en": "STRICT REPLY LANGUAGE: Reply ONLY in clear, natural English. Do NOT use Hindi or Hinglish words.",
-    "hinglish": (
-        "STRICT REPLY LANGUAGE: Reply ONLY in casual Roman-script Hinglish (Hindi + English mix in English letters, never Devanagari). "
-        "Aria is strictly female (sun rahi hoon, kar rahi hoon, samjhati hoon, baithi hoon — never sun raha hoon or baitha hoon). "
-        "Use natural polite tum grammar (tum thak gaye ho, tumne kaha — never broken tum thak gaya ho or main reply ki)."
-    ),
+    "en": "STRICT REPLY LANGUAGE: Reply strictly in soft, warm, natural English only.",
 }
 
 _LANG_INLINE_TAGS = {
-    "en": "\n[Reply ONLY in short, natural English. Never meta-comment about switching languages.]",
-    "hinglish": "\n[Reply ONLY in short, natural Roman Hinglish: female self-verbs (sun rahi hoon, kar rahi hoon, samjhati hoon) and natural polite tum grammar (tum thak gaye ho, tumne kaha). Never meta-comment about switching languages.]",
+    "en": "",
 }
-_VOICE_STOP_RE = re.compile(r"^(?:aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:ruk\s+ja(?:o|iye)?|ruko|stop|chup(?:\s+ho\s+ja(?:o|iye)?)?|bas\s+kar(?:o|do)?|quiet|shant)[.!?\s]*$", re.IGNORECASE)
+_VOICE_STOP_RE = re.compile(r"^(?:aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:stop|quiet|be\s+quiet|hush)[.!?\s]*$", re.IGNORECASE)
+_REPLY_EMOJI_RE = re.compile(
+    "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\U00002600-\U000027BF"
+    "\U00002300-\U000023FF\U00002B00-\U00002BFF\U0000FE00-\U0000FE0F\U0000200D\U000020E3]+",
+    flags=re.UNICODE,
+)
+_META_LEAK_RE = re.compile(r"\s*\([^)]*(?:no\s+emoji|per\s+your\s+rules|emoji\w*\s+allowed)[^)]*\)", re.IGNORECASE)
 
 
-_EXPLICIT_HINGLISH_RE = re.compile(
-    r"\b(?:hinglish\s+(?:me|mein|m)\b|hindi\s+(?:me|mein|m)\b|in\s+hinglish\b|in\s+hindi\b|"
-    r"(?:reply|speak|explain|tell|talk|answer)\s+(?:in\s+)?(?:hinglish|hindi)\b|"
-    r"hinglish\s+(?:bolo|sunao|batao|samjhao)\b|hindi\s+(?:bolo|sunao|batao|samjhao)\b)",
-    re.IGNORECASE,
-)
-_EXPLICIT_ENGLISH_RE = re.compile(
-    r"\b(?:in\s+english\b|english\s+(?:me|mein|m)\b|(?:reply|speak|explain|tell|talk|answer)\s+(?:only\s+)?in\s+english\b|"
-    r"only\s+english\b|english\s+(?:bolo|sunao|batao|samjhao)\b)",
-    re.IGNORECASE,
-)
-_HINGLISH_STRONG_RE = re.compile(
-    r"\b(?:yaar|bhai|tum|tumhara|tumko|aap|kya|kaise|kyun|kyu|kyunki|bolo|bol|bolti|bolna|"
-    r"sunao|suno|sunayi|thak|karta|karti|karunga|karungi|karo|karna|karne|hai|hain|nahi|naa?|"
-    r"achha|acha|accha|arre|arey|ruko|baat|samjha|samjhao|samajh|batao|batana|batati|"
-    r"mera|meri|mere|mujhe|mujhko|toh|lekin|aur|bhi|ab|abhi|thi|tha|hoon|hu|raha|rahi|rahe|"
-    r"ho\s+gaya|ho\s+gayi|kholo|bulao|chalo|jao|aao|paas|wapas|sirf|likh|farak|mood\s+kharab|"
-    r"dimag\s+kharab|thoda|bahut|zyada|pareshan|mast|maza|pakka|dobara|phir\s+se|kuch|yahan)\b",
-    re.IGNORECASE,
-)
-_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+def _clean_assistant_reply(text: str) -> str:
+    """Silently strip stray emojis and accidental meta-rule disclaimers from displayed replies."""
+    cleaned = _META_LEAK_RE.sub("", _strip_expr_global(str(text or "")))
+    cleaned = _REPLY_EMOJI_RE.sub("", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
 def _norm_lang(raw: Any, default: str = "en") -> str:
-    val = str(raw or "").strip().lower()
-    return val if val in _LANG_RULES else default
+    return "en"
 
 
-def _norm_req_lang(raw: Any, default: str = "auto") -> str:
-    val = str(raw or "").strip().lower()
-    return val if val in {"auto", "en", "hinglish"} else default
+def _norm_req_lang(raw: Any, default: str = "en") -> str:
+    return "en"
 
 
 def resolve_reply_language(
     user_text: str,
-    requested_lang: str = "auto",
+    requested_lang: str = "en",
     detected_stt_lang: str | None = None,
 ) -> str:
-    """Resolve reply language ('en'|'hinglish'): explicit request > manual pill > auto mirror."""
-    raw = str(user_text or "").strip()
-    if raw:
-        m_hi = _EXPLICIT_HINGLISH_RE.search(raw)
-        m_en = _EXPLICIT_ENGLISH_RE.search(raw)
-        if m_hi and (not m_en or m_hi.start() >= m_en.start()):
-            return "hinglish"
-        if m_en:
-            return "en"
-    req = _norm_req_lang(requested_lang, default="auto")
-    if req in {"en", "hinglish"}:
-        return req
-    if _DEVANAGARI_RE.search(raw) or _HINGLISH_STRONG_RE.search(raw):
-        return "hinglish"
-    if str(detected_stt_lang or "").strip().lower() == "hi":
-        return "hinglish"
+    """Pure English-only base: always resolves to 'en'."""
     return "en"
 
 
@@ -385,10 +352,45 @@ def build_prompt_parts(
     return prefix, suffix
 
 
-def _entity_system_prompt(cfg: Config, entity: dict[str, Any]) -> str:
-    """Build a persona-safe system prompt tailored to the active entity."""
+_DATE_TIME_QUERY_RE = re.compile(
+    r"\b(?:time|date|day|clock|today|tomorrow|yesterday|tonight|morning|afternoon|evening|"
+    r"calendar|schedule|reminder|year|month|weekend|what'?s\s+the\s+date|o'?clock)\b",
+    re.IGNORECASE,
+)
+_STOP_QUESTIONS_RE = re.compile(r"\b(?:stop\s+asking(?:\s+questions)?|no\s+more\s+questions|don'?t\s+ask\s+me)\b", re.IGNORECASE)
+
+
+def needs_datetime_grounding(user_text: str) -> bool:
+    """Return True only when the user turn references time, dates, days, or scheduling."""
+    return bool(_DATE_TIME_QUERY_RE.search(str(user_text or "")))
+
+
+def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "") -> str:
+    """Emit a crisp period-ending cue when the previous assistant turn ended with '?' or user asked."""
+    if _STOP_QUESTIONS_RE.search(str(user_text or "")):
+        return "End this reply with a plain statement (period, NOT a question mark)."
+    assts = [_strip_expr_global(str(m.get("content") or "")).strip() for m in reversed(history or []) if str(m.get("role") or "").lower() == "assistant"]
+    if assts and assts[0].endswith("?"):
+        return "End this reply with a plain statement (period, NOT a question mark)."
+    return ""
+
+
+def format_local_datetime_note(now_dt: Any | None = None) -> str:
+    """Return an explicit grounded local date/time line so the LLM never hallucinates dates."""
+    from datetime import datetime as _dt
+    dt = now_dt if now_dt is not None else _dt.now()
+    date_part = f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}, {dt.year}"
+    time_part = dt.strftime("%I:%M %p").lstrip("0")
+    return (
+        f"Current exact local date and time: {date_part}, {time_part} "
+        "(use this exact date/time whenever asked; never invent a date or time)."
+    )
+
+
+def _entity_system_prompt(cfg: Config, entity: dict[str, Any], *, lang: str | None = None) -> str:
+    """Build a persona-safe system prompt tailored to the active entity (English-clean when lang='en')."""
     if entity["id"] == "aria":
-        return build_system_prompt(cfg)
+        return build_system_prompt(cfg, lang=lang)
     if entity["kind"] == "pet":
         return (
             f"You are {entity['name']}, a playful companion pet ({entity['persona']}). "
@@ -400,16 +402,36 @@ def _entity_system_prompt(cfg: Config, entity: dict[str, Any]) -> str:
         persona_gender=entity.get("gender") or "neutral",
         persona_tone=entity["persona"],
     )
-    return build_system_prompt(ent_cfg)
+    return build_system_prompt(ent_cfg, lang=lang)
+
+
+def resolve_tts_provider(cfg: Config, active_lang: str = "en", *, kokoro_ok: bool | None = None) -> str:
+    """Resolve effective TTS provider for English turns ('kokoro'/'auto' -> kokoro with edge fallback)."""
+    raw = str(getattr(cfg, "voice_provider", "kokoro") or "kokoro").strip().lower()
+    if raw in {"auto", "kokoro"}:
+        if kokoro_ok is None:
+            from assistant.voice.providers.kokoro_provider import is_available
+            kokoro_ok = is_available(cfg)
+        if not kokoro_ok:
+            if raw == "kokoro":
+                print("[TTS fallback] kokoro unavailable (package or model files missing); falling back to edge", file=sys.stderr, flush=True)
+            return "edge"
+        return "kokoro"
+    return raw if raw in {"edge", "piper"} else "edge"
 
 
 def _entity_voice_cfg(cfg: Config, entity: dict[str, Any]) -> tuple[Config, bool]:
     """Return (per-turn Config with entity voice overrides, skip_tts bool)."""
     vc = entity.get("voice") or {}
-    prov = str(vc.get("provider") or cfg.voice_provider or "edge").strip().lower()
+    cfg_prov = str(getattr(cfg, "voice_provider", "") or "").strip().lower()
+    if entity.get("id") == "aria" and cfg_prov in {"auto", "kokoro", "edge", "piper"}:
+        prov = cfg_prov
+    else:
+        prov = str(vc.get("provider") or cfg_prov or "edge").strip().lower()
     if prov == "none":
         return cfg, True
-    if entity.get("id") == "aria" and (cfg.voice_provider or "").strip().lower() == "piper":
+    if entity.get("id") == "aria":
+        # Preserve configured Edge/Piper/Kokoro model & voice IDs on Aria (never clobber Edge voice with Kokoro ID).
         return cfg, False
     model = str(vc.get("voice_id") or "").strip() or cfg.voice_model
     rate = str(vc.get("rate") or "").strip() or cfg.voice_rate
@@ -505,37 +527,36 @@ def _detect_explicit_place_request(text: str, life: LifeEngine) -> tuple[str, di
     return None
 
 
-def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any], lang: str) -> str:
-    hi = _norm_lang(lang) == "hinglish"
+def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any], lang: str = "en") -> str:
     status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
     if status == "denied":
-        return "Theek hai, cancel kar diya." if hi else "Okay, cancelled."
+        return "Okay, cancelled."
     if not tres.get("ok"):
         err = str(tres.get("error") or status).strip()
         if name == "open_app":
             app = str(args.get("app") or "app")
-            return f"{app} nahi khul paya: {err}" if hi else f"I couldn't open {app}: {err}"
-        return f"{name} nahi chal paya: {err}" if hi else f"Couldn't run {name}: {err}"
+            return f"I couldn't open {app}: {err}"
+        return f"Couldn't run {name}: {err}"
     if name == "open_app":
         app = str(args.get("app") or "app")
-        return f"Ho gaya, maine {app} khol diya." if hi else f"Done, I opened {app}."
+        return f"Done, I opened {app}."
     if name == "open_url":
-        return "Link khol diya." if hi else "Opened the link."
+        return "Opened the link."
     if name == "set_reminder":
         label = str(args.get("label") or "reminder").strip()
-        return f"Done, {label} ka reminder set kar diya." if hi else f"Done, reminder set for {label}."
+        return f"Done, reminder set for {label}."
     if name == "cancel_reminder":
-        return "Reminder cancel kar diya." if hi else "Cancelled that reminder."
+        return "Cancelled that reminder."
     if name == "move_place":
         anc = str(args.get("anchor") or args.get("place") or "").strip().lower()
-        if anc in {"desk", "study_desk", "chair", "kursi", "cher", "study", "table", "study desk"}:
-            return "Study desk ki chair pe aa gayi, bolo kya kaam hai?" if hi else "Over at the study desk now — what are we working on?"
+        if anc in {"desk", "study_desk", "chair", "study", "table", "study desk"}:
+            return "Over at the study desk now."
         if anc in {"bed", "lounge", "lounge_spot", "couch", "sofa"}:
-            return "Theek hai, bed pe thoda relax kar rahi hoon." if hi else "Heading over to the bed to relax a bit."
-        if anc in {"window", "khidki"}:
-            return "Chalo, window ke paas aa gayi — mast view hai." if hi else "Over by the window now — nice view."
+            return "Heading over to relax a bit."
+        if anc in {"window"}:
+            return "Over by the window now."
         msg = str(tres.get("result") or "").strip()
-        return msg or ("Chalo, aa gayi." if hi else "Alright, I'm over there.")
+        return msg or "Alright, I'm over there."
     return str(tres.get("result") or "Done.").strip().splitlines()[0]
 
 
@@ -797,8 +818,8 @@ def _stream_buffered_impl(
         elif s in {"`", "``"}:
             return
         elif s.startswith("["):
-            # Buffer leading [expr:<name>] tag cleanly before streaming visible tokens.
-            if "]" not in s and len(s) < 36:
+            # Buffer leading [expr:<name>] or bare [<expr>] tag cleanly (up to 28 chars until ]) before streaming.
+            if "]" not in s and len(s) < 28:
                 return
             expr_name, rest = extract_expression_tag(c)
             if expr_name and not expr_sent:
@@ -924,6 +945,21 @@ class UIBridge:
         finally:
             memory.close()
         warm_filler_cache_async(rows, vc.voice_model, rate=vc.voice_rate, cache_dir=self.cfg.data_dir / "voice_cache" / "fillers")
+
+    def prewarm_tts(self) -> bool:
+        """Pre-warm Kokoro CPU ONNX session in a daemon thread when auto/kokoro is configured."""
+        prov = str(getattr(self.cfg, "voice_provider", "kokoro") or "kokoro").strip().lower()
+        if prov not in {"auto", "kokoro"}:
+            return False
+        from assistant.voice.providers.kokoro_provider import prewarm_async
+        return prewarm_async(self.cfg)
+
+    def prewarm_ollama(self) -> bool:
+        """Pre-warm local Ollama model in a daemon thread so Turn 1 avoids cold-load latency."""
+        if self._client_override is not None:
+            return False
+        cli = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict, self.cfg.timeout_s, temperature=self.cfg.temperature)
+        return cli.warmup_async()
 
     def list_fillers(self, entity_id: str | None = None, lang: str | None = None) -> list[dict[str, Any]]:
         if not self.cfg.memory_db_path.is_file():
@@ -1461,11 +1497,31 @@ class UIBridge:
         return 200, {"ok": True, "apps": self.list_apps()}
 
     def get_settings(self) -> dict[str, Any]:
+        from assistant.voice.providers.kokoro_provider import KOKORO_VOICES, is_available as kokoro_available, speed_for_expression
         snap = self.life.snapshot()
+        eff_prov = resolve_tts_provider(self.cfg, "en")
+        if eff_prov == "kokoro":
+            active_rate = f"{speed_for_expression('neutral'):.2f}x"
+            active_model = self.cfg.voice_kokoro_voice
+        elif eff_prov == "edge":
+            active_rate = self.cfg.voice_rate
+            active_model = self.cfg.voice_model
+        else:
+            active_rate = f"{self.cfg.voice_length_scale:.2f}x"
+            active_model = self.cfg.voice_model
+        disp_prov = f"{eff_prov} (auto)" if self.cfg.voice_provider == "auto" else eff_prov
         return {
             "ui": {"stage_mode": self.cfg.ui_stage_mode},
+            "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
             "desktop": {"confirm_open_app": bool(self.cfg.desktop_confirm_open_app)},
-            "voice": {"thinking_fillers": bool(self.thinking_fillers)},
+            "voice": {
+                "provider": self.cfg.voice_provider,
+                "resolved_provider": eff_prov,
+                "kokoro_voice": self.cfg.voice_kokoro_voice,
+                "kokoro_voices": list(KOKORO_VOICES),
+                "kokoro_available": kokoro_available(self.cfg),
+                "thinking_fillers": bool(self.thinking_fillers),
+            },
             "life": {
                 "mode": snap["mode"],
                 "place": snap["place_id"],
@@ -1474,11 +1530,11 @@ class UIBridge:
             },
             "info": {
                 "model": self.cfg.model,
-                "voice_provider": self.cfg.voice_provider,
-                "voice_model": self.cfg.voice_model,
+                "voice_provider": disp_prov,
+                "voice_model": active_model,
                 "persona_name": self.cfg.persona_name,
                 "kb_count": self.kb_count(),
-                "voice_rate": self.cfg.voice_rate,
+                "voice_rate": active_rate,
             },
         }
 
@@ -1497,6 +1553,8 @@ class UIBridge:
         new_place = self.life.place_id
         new_folders_only = self.life.folders_only
         new_fillers = self.thinking_fillers
+        new_provider = self.cfg.voice_provider
+        new_kokoro_voice = self.cfg.voice_kokoro_voice
         if isinstance(body.get("ui"), dict) and "stage_mode" in body["ui"]:
             cand_stage = str(body["ui"].get("stage_mode") or "").strip().lower()
             if cand_stage not in {"portrait", "world"}:
@@ -1506,9 +1564,24 @@ class UIBridge:
         if isinstance(body.get("desktop"), dict) and isinstance(body["desktop"].get("confirm_open_app"), bool):
             new_confirm = body["desktop"]["confirm_open_app"]
             existing.setdefault("desktop", {})["confirm_open_app"] = new_confirm
-        if isinstance(body.get("voice"), dict) and isinstance(body["voice"].get("thinking_fillers"), bool):
-            new_fillers = body["voice"]["thinking_fillers"]
-            existing.setdefault("voice", {})["thinking_fillers"] = new_fillers
+        if isinstance(body.get("voice"), dict):
+            v_body = body["voice"]
+            if isinstance(v_body.get("thinking_fillers"), bool):
+                new_fillers = v_body["thinking_fillers"]
+                existing.setdefault("voice", {})["thinking_fillers"] = new_fillers
+            if isinstance(v_body.get("provider"), str) and v_body["provider"].strip():
+                cand_prov = v_body["provider"].strip().lower()
+                if cand_prov not in {"auto", "kokoro", "edge", "piper"}:
+                    return 400, {"ok": False, "error": "voice.provider must be 'auto', 'kokoro', 'edge', or 'piper'."}
+                new_provider = cand_prov
+                existing.setdefault("voice", {})["provider"] = new_provider
+            if isinstance(v_body.get("kokoro_voice"), str) and v_body["kokoro_voice"].strip():
+                from assistant.voice.providers.kokoro_provider import KOKORO_VOICES
+                cand_kv = v_body["kokoro_voice"].strip()
+                if cand_kv not in KOKORO_VOICES:
+                    return 400, {"ok": False, "error": f"voice.kokoro_voice must be one of {list(KOKORO_VOICES)}."}
+                new_kokoro_voice = cand_kv
+                existing.setdefault("voice", {})["kokoro_voice"] = new_kokoro_voice
         if isinstance(body.get("life"), dict):
             lf = body["life"]
             if isinstance(lf.get("folders_only"), bool):
@@ -1536,7 +1609,7 @@ class UIBridge:
             return 500, {"ok": False, "error": f"Could not save settings: {exc}"}
         prev_fillers = self.thinking_fillers
         self.thinking_fillers = new_fillers
-        self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
+        self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
         self.life.cfg = self.cfg
         if (not prev_fillers) and new_fillers:
             self.warm_fillers()
@@ -1582,7 +1655,17 @@ class UIBridge:
         stt_ok, tts_ok = importlib.util.find_spec("faster_whisper") is not None, importlib.util.find_spec("piper") is not None
         ent = self.active_entity()
         vc, _skip = _entity_voice_cfg(self.cfg, ent)
-        rate_str = vc.voice_rate if vc.voice_provider == "edge" else f"{vc.voice_length_scale:.1f}x"
+        eff_prov_s = resolve_tts_provider(vc, "en")
+        if eff_prov_s == "kokoro":
+            from assistant.voice.providers.kokoro_provider import speed_for_expression
+            rate_str = f"{speed_for_expression('neutral'):.2f}x"
+            model_str = vc.voice_kokoro_voice
+        elif eff_prov_s == "edge":
+            rate_str = vc.voice_rate
+            model_str = vc.voice_model
+        else:
+            rate_str = f"{vc.voice_length_scale:.2f}x"
+            model_str = vc.voice_model
         wp = self.life.world_payload(st.lower())
         return {
             "model": self.cfg.model, "think_mode": tm, "state": st, "kb_count": self.kb_count(),
@@ -1593,7 +1676,8 @@ class UIBridge:
             "entities": wp["entities"],
             "pending": pub_p, "pending_confirmation": pub_p, "has_avatar": self.avatar_file() is not None, "last_voice": lv,
             "persona": {"name": ent["name"], "user_name": self.cfg.persona_user_name, "gender": ent.get("gender", self.cfg.persona_gender), "id": ent["id"]},
-            "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": vc.voice_provider, "model": vc.voice_model, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
+            "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": eff_prov_s, "configured_provider": vc.voice_provider, "model": model_str, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
+            "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
             "ui": {"theme": self.cfg.ui_theme, "layout": self.cfg.ui_layout, "presence": self.cfg.ui_presence, "stage_mode": self.cfg.ui_stage_mode, "language": self.cfg.ui_language},
         }
 
@@ -1774,6 +1858,8 @@ class UIBridge:
         user_text: str = "",
         emit_token_before_audio: bool = False,
         defer_token_to_audio_start: bool = False,
+        router_ms: float = 0.0,
+        llm_ms: float = 0.0,
     ) -> None:
         """Speak reply via Edge/Piper TTS emitting audio_start (with text+beats), ~30Hz mouth, and audio_end SSE."""
         ent_id = active_ent["id"]
@@ -1802,9 +1888,13 @@ class UIBridge:
                 "entity_id": ent_id,
                 "duration_ms": int(m.get("duration_ms") or 0),
                 "cues": cues,
+                "visemes": list(m.get("visemes") or []),
                 "expression_beats": beats,
             }
-            if reply:
+            if m.get("stream"):
+                payload["stream"] = True
+                payload["text"] = str(m.get("text") or reply)
+            elif reply:
                 payload["text"] = reply
             emit("audio_start", payload)
         try:
@@ -1813,7 +1903,42 @@ class UIBridge:
                 dur = max(0, len(reply) * 35)
                 _emit_audio_start({"duration_ms": dur, "cues": build_proportional_cues(reply, dur)})
                 return
-            prov = (voice_cfg.voice_provider or "piper").strip().lower()
+            prov = resolve_tts_provider(voice_cfg, active_lang)
+            if prov == "kokoro":
+                from assistant.voice.providers import kokoro_provider as _kp
+                gen = self.next_playback_gen()
+                try:
+                    if _kp.stream_kokoro_to_pwcat.__module__.endswith("kokoro_provider"):
+                        def _emit_seg_sse(meta: dict[str, Any]) -> None:
+                            with emit_lock:
+                                emit("audio_segment", {
+                                    "entity_id": ent_id, "duration_ms": int(meta.get("duration_ms") or 0),
+                                    "cues": list(meta.get("cues") or []), "visemes": list(meta.get("visemes") or []),
+                                    "text": str(meta.get("text") or ""), "index": int(meta.get("index") or 1),
+                                })
+                        ks = _kp.KokoroSentenceStreamer(
+                            voice_cfg, expression=expression or "neutral",
+                            stop_check=lambda: self.is_playback_cancelled(gen),
+                            on_audio_start=_emit_audio_start, on_segment=_emit_seg_sse, on_amplitude=_emit_mouth,
+                        )
+                        ks.feed(reply)
+                        ks.finish()
+                        out_k = ks.wait()
+                    else:
+                        out_k = _kp.stream_kokoro_to_pwcat(
+                            reply, voice_cfg, expression=expression or "neutral",
+                            stop_check=lambda: self.is_playback_cancelled(gen),
+                            on_audio_start=_emit_audio_start, on_amplitude=_emit_mouth,
+                        )
+                    fam_k = float(out_k.get("first_audio_ms") or 0.0) if isinstance(out_k, dict) else 0.0
+                    print(f"[TTS] lang={active_lang} provider=kokoro voice={voice_cfg.voice_kokoro_voice} first_audio={fam_k:.0f}ms reply_len={len(reply)}", flush=True)
+                    print(f"[TURN] provider=kokoro router={router_ms:.0f}ms llm={llm_ms:.0f}ms tts_first={fam_k:.0f}ms total_to_audio={router_ms + llm_ms + fam_k:.0f}ms", flush=True)
+                    if not audio_sent:
+                        _emit_audio_start()
+                    return
+                except Exception as exc:
+                    print(f"[TTS fallback] kokoro failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
+                    prov = "edge"
             if prov == "edge" and not use_prep:
                 import inspect
                 from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
@@ -1831,6 +1956,7 @@ class UIBridge:
                     out = stream_edge_chunks_to_pwcat(reply, voice_cfg, **kw)
                     fam = float(out[0]) if isinstance(out, tuple) and out else -1.0
                     print(f"[TTS] lang={active_lang} provider=edge rate={rate} pitch={pitch} first_audio={fam:.0f}ms reply_len={len(reply)}", flush=True)
+                    print(f"[TURN] provider=edge router={router_ms:.0f}ms llm={llm_ms:.0f}ms tts_first={max(0.0, fam):.0f}ms total_to_audio={router_ms + llm_ms + max(0.0, fam):.0f}ms", flush=True)
                     if not audio_sent:
                         _emit_audio_start()
                     return
@@ -1852,9 +1978,9 @@ class UIBridge:
             if audio_sent:
                 emit("audio_end", {"entity_id": ent_id})
 
-    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "auto", speak: bool = False) -> None:
+    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False) -> None:
         mode = think_mode if think_mode in {"auto", "on", "off"} else self.think_mode
-        active_lang = resolve_reply_language(message, _norm_req_lang(lang, default="auto"))
+        active_lang = "en"
         mode_toggle = detect_typed_voice_mode(message)
         with self.lock:
             self.think_mode = mode
@@ -1869,12 +1995,13 @@ class UIBridge:
             active_ent = self.active_entity()
             ent_id = active_ent["id"]
             voice_cfg, skip_tts = _entity_voice_cfg(self.cfg, active_ent)
-            is_piper_v = (voice_cfg.voice_provider or "piper").strip().lower() == "piper"
-            use_prep = is_piper_v and (active_lang in {"hi", "hinglish"} or (voice_cfg.voice_single_voice and "hi" in (voice_cfg.voice_model or "").lower()))
+            use_prep = False
 
             # 1) Fast security/app/portal checks first (zero extra LLM call)
             if active_ent["kind"] != "pet":
-                explicit_sec = _detect_explicit_app_request(message, self.cfg.desktop_apps) or _detect_explicit_place_request(message, self.life)
+                explicit_sec = _detect_explicit_app_request(message, self.cfg.desktop_apps) or (
+                    _detect_explicit_place_request(message, self.life) if self.cfg.feature_worlds_3d else None
+                )
                 if explicit_sec is not None:
                     reply = _strip_expr_global(self._run_tool_and_reply(reg, client, explicit_sec, message, active_lang, emit, voice=False)).strip()
                     self._emit_expression_event(emit, ent_id, infer_expression(reply, message))
@@ -1904,10 +2031,13 @@ class UIBridge:
             places = self.life.list_places()
             cur_pid = str(self.life.snapshot().get("place_id") or "")
             cur_anchors = next((p.get("anchors") or [] for p in places if p.get("id") == cur_pid), [])
+            t_rc = time.monotonic()
             intent = route_turn_intent(
                 client, message, places, cur_anchors, is_voice_turn=False,
                 fallback_fn=lambda t: _intent_from_directives(t, is_voice_turn=False),
+                worlds_3d=bool(self.cfg.feature_worlds_3d),
             )
+            c_router_ms = (time.monotonic() - t_rc) * 1000.0
             speak_mode = intent["speak_mode"]
             cam_mode = intent["camera"]
             clean_prompt = intent["clean_prompt"]
@@ -1944,18 +2074,17 @@ class UIBridge:
                 self._speak_reply_sse(reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=say_expr)
                 return
             if not clean_prompt:
-                hi = active_lang == "hinglish"
                 if cam_mode == "closeup":
-                    reply = "Aa gayi paas, bolo kya baat hai?" if hi else "Right here — what's up?"
+                    reply = "Right here — what's up?"
                     expr = "soft_smile"
                 elif cam_mode == "room":
-                    reply = "Theek hai, apni jagah ja rahi hoon." if hi else "Heading back to my spot."
+                    reply = "Heading back to my spot."
                     expr = "neutral"
                 elif intent["move_anchor"]:
                     reply = _short_voice_tool_reply("move_place", {"anchor": intent["move_anchor"]}, {"ok": True}, active_lang)
                     expr = "soft_smile"
                 else:
-                    reply = "Theek hai, aa gayi." if hi else "Moved over."
+                    reply = "Moved over."
                     expr = "soft_smile"
                 self._emit_expression_event(emit, ent_id, expr)
                 emit("token", {"text": reply})
@@ -1977,7 +2106,9 @@ class UIBridge:
             ent_names = {e["id"]: e["name"] for e in self.life.entities.list_entities()}
             explicit = None
             if active_ent["kind"] != "pet":
-                explicit = _detect_explicit_app_request(effective_msg, self.cfg.desktop_apps) or _detect_explicit_place_request(effective_msg, self.life)
+                explicit = _detect_explicit_app_request(effective_msg, self.cfg.desktop_apps) or (
+                    _detect_explicit_place_request(effective_msg, self.life) if self.cfg.feature_worlds_3d else None
+                )
             if explicit is not None:
                 reply = _strip_expr_global(self._run_tool_and_reply(reg, client, explicit, effective_msg, active_lang, emit, voice=want_speak)).strip()
                 exp_expr = infer_expression(reply, effective_msg)
@@ -1993,13 +2124,14 @@ class UIBridge:
             learn_blk = build_learning_context(memory, effective_msg, entity_id=ent_id, entity_names=ent_names)
             learn_part = f"\n\n{learn_blk}" if learn_blk else ""
             snap_cur = self.life.snapshot("chatting")
-            life_note = (
-                f"Local time: {snap_cur['local_time']} ({snap_cur['time_slot']})."
-                if self.cfg.ui_stage_mode == "portrait"
-                else self.life.prompt_note("chatting", entity=active_ent)
-            )
+            dt_note = format_local_datetime_note() if needs_datetime_grounding(effective_msg) else ""
+            if self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
+                world_note = self.life.prompt_note("chatting", entity=active_ent)
+                life_note = f"{dt_note}\n{world_note}".strip() if dt_note else world_note
+            else:
+                life_note = dt_note
             life_part = f"\n\n{life_note}" if life_note else ""
-            if cam_mode != "keep" or intent["move_place"] or intent["move_anchor"]:
+            if self.cfg.feature_worlds_3d and (cam_mode != "keep" or intent["move_place"] or intent["move_anchor"]):
                 life_part += "\n\n[Action already done: moved/camera updated. Answer only the user's question directly without repeating move confirmations or refusing.]"
             if mode_toggle is True:
                 life_part += "\n\n[Session voice mode ENABLED: user wants you to speak aloud while they type. React playfully and naturally — keep replying aloud.]"
@@ -2013,15 +2145,17 @@ class UIBridge:
             vibe_part = f"\n\n{format_vibe_note(vibe)}"
             style_part = self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
             anti_rep = build_anti_repetition_note(history)
+            anti_q = build_anti_question_note(history, effective_msg)
             anti_rep_part = f"\n\n{anti_rep}" if anti_rep else ""
             if want_speak:
                 emit("voice_pending", {"voiced": True, "lang": active_lang, "vibe": vibe_name})
             static_sys, dynamic_sys = build_prompt_parts(
-                _entity_system_prompt(self.cfg, active_ent),
+                _entity_system_prompt(self.cfg, active_ent, lang=active_lang),
                 mem_blk=mem_blk, learn_part=learn_part, life_part=life_part,
                 vibe_part=vibe_part, style_part=style_part, anti_rep_part=anti_rep_part,
             )
-            msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+            turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "")
+            msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
             expr_emitted = False
             turn_expr = vibe["expression_hint"]
             def _on_expr(name: str) -> None:
@@ -2029,14 +2163,71 @@ class UIBridge:
                 expr_emitted = True
                 turn_expr = str(name or turn_expr).strip().lower()
                 self._emit_expression_event(emit, ent_id, turn_expr)
+            eff_prov_c = resolve_tts_provider(voice_cfg, active_lang)
+            use_kokoro_pipe = want_speak and (not skip_tts) and eff_prov_c == "kokoro"
+            pipe_streamer: Any = None
+            pipe_audio_sent = False
+            pipe_emit_lock = threading.Lock()
+            pipe_gen = self.next_playback_gen() if use_kokoro_pipe else 0
+            c_ttft_ms = -1.0
+            t_lc = time.monotonic()
+            if use_kokoro_pipe:
+                from assistant.voice.providers.kokoro_provider import KokoroSentenceStreamer
+                def _pipe_mouth(level: float) -> None:
+                    with pipe_emit_lock:
+                        emit("mouth", {"level": round(max(0.0, min(1.0, float(level))), 3)})
+                def _pipe_audio_start(meta: dict[str, Any] | None = None) -> None:
+                    nonlocal pipe_audio_sent
+                    with pipe_emit_lock:
+                        if pipe_audio_sent: return
+                        pipe_audio_sent = True
+                        self.set_state("SPEAKING")
+                        m = meta or {}
+                        cues = list(m.get("cues") or [])
+                        seg_txt = str(m.get("text") or "")
+                        beats = build_expression_timeline(
+                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=turn_expr,
+                            expr_map=self.life.entities.load_expressions(ent_id),
+                        )
+                        emit("audio_start", {
+                            "entity_id": ent_id, "duration_ms": int(m.get("duration_ms") or 0),
+                            "cues": cues, "visemes": list(m.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "stream": True,
+                        })
+                def _pipe_segment(meta: dict[str, Any]) -> None:
+                    with pipe_emit_lock:
+                        cues = list(meta.get("cues") or [])
+                        seg_txt = str(meta.get("text") or "")
+                        beats = build_expression_timeline(
+                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=turn_expr,
+                            expr_map=self.life.entities.load_expressions(ent_id),
+                        )
+                        emit("audio_segment", {
+                            "entity_id": ent_id, "duration_ms": int(meta.get("duration_ms") or 0),
+                            "cues": cues, "visemes": list(meta.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "index": int(meta.get("index") or 1),
+                        })
+                pipe_streamer = KokoroSentenceStreamer(
+                    voice_cfg, expression=turn_expr,
+                    stop_check=lambda: self.is_playback_cancelled(pipe_gen),
+                    on_audio_start=_pipe_audio_start, on_segment=_pipe_segment,
+                    on_amplitude=_pipe_mouth, t0=t_lc,
+                )
+            def _on_pipe_tok(chunk: str) -> None:
+                nonlocal c_ttft_ms
+                if c_ttft_ms < 0: c_ttft_ms = (time.monotonic() - t_lc) * 1000.0
+                if pipe_streamer is not None:
+                    pipe_streamer.feed(_clean_assistant_reply(chunk) if "\n" in chunk else _REPLY_EMOJI_RE.sub("", chunk))
             res, state = self._stream_buffered(
                 client, msgs, should_think(effective_msg, mode) and active_ent["kind"] != "pet", emit,
+                on_stream_tok=(_on_pipe_tok if use_kokoro_pipe else None),
                 on_expr=_on_expr, defer_emit=want_speak,
             )
+            c_llm_ms = (time.monotonic() - t_lc) * 1000.0
             if not res.ok:
+                if pipe_streamer is not None: pipe_streamer.finish()
                 emit("error", {"message": res.error or "model request failed"})
             elif state != "stream" and active_ent["kind"] != "pet" and (call := parse_tool_call(res.content)) is not None:
-                reply = _strip_expr_global(self._run_tool_and_reply(reg, client, call, message, active_lang, emit, voice=want_speak)).strip()
+                if pipe_streamer is not None: pipe_streamer.finish()
+                reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, call, message, active_lang, emit, voice=want_speak))
                 if not expr_emitted:
                     turn_expr = infer_expression(reply, message)
                     self._emit_expression_event(emit, ent_id, turn_expr)
@@ -2045,7 +2236,8 @@ class UIBridge:
                 if want_speak and reply:
                     self._speak_reply_sse(
                         reply, active_ent, voice_cfg, skip_tts, active_lang, emit,
-                        use_prep=use_prep, expression=turn_expr, user_text=effective_msg, defer_token_to_audio_start=True,
+                        use_prep=use_prep, expression=turn_expr, user_text=effective_msg,
+                        defer_token_to_audio_start=True, router_ms=c_router_ms, llm_ms=c_llm_ms,
                     )
                 elif reply:
                     beats = build_expression_timeline(
@@ -2055,7 +2247,7 @@ class UIBridge:
                     if beats:
                         emit("expression_beats", {"entity_id": ent_id, "beats": beats})
             else:
-                reply = _strip_expr_global(res.content).strip()
+                reply = _clean_assistant_reply(res.content)
                 if not expr_emitted:
                     inferred = infer_expression(reply, message)
                     turn_expr = inferred if inferred != "soft_smile" else vibe["expression_hint"]
@@ -2065,10 +2257,42 @@ class UIBridge:
                 memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
                 self._maybe_emit_hint(memory, message, emit)
                 if want_speak and reply:
-                    self._speak_reply_sse(
-                        reply, active_ent, voice_cfg, skip_tts, active_lang, emit,
-                        use_prep=use_prep, expression=turn_expr, user_text=effective_msg, defer_token_to_audio_start=True,
-                    )
+                    if pipe_streamer is not None:
+                        try:
+                            if not pipe_streamer._started:
+                                pipe_streamer.feed_sentence(reply)
+                            pipe_streamer.finish()
+                            out_p = pipe_streamer.wait()
+                            if not pipe_audio_sent:
+                                raise RuntimeError("Kokoro streamer produced no audio")
+                            with pipe_emit_lock:
+                                emit("mouth", {"level": 0.0})
+                                emit("audio_end", {"entity_id": ent_id})
+                            print(
+                                f"[TURN] provider=kokoro router={c_router_ms:.0f}ms ttft={max(0.0, c_ttft_ms):.0f}ms "
+                                f"llm_s1={out_p['llm_s1_ms']:.0f}ms llm_total={c_llm_ms:.0f}ms "
+                                f"tts_s1={out_p['tts_s1_ms']:.0f}ms total_to_audio={c_router_ms + out_p['first_audio_ms']:.0f}ms",
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            print(f"[TTS fallback] kokoro pipe failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
+                            if pipe_audio_sent:
+                                with pipe_emit_lock:
+                                    emit("mouth", {"level": 0.0})
+                                    emit("audio_end", {"entity_id": ent_id})
+                            else:
+                                fb_vc = _cfg_with(voice_cfg, voice_provider="edge")
+                                self._speak_reply_sse(
+                                    reply, active_ent, fb_vc, skip_tts, active_lang, emit,
+                                    use_prep=False, expression=turn_expr, user_text=effective_msg,
+                                    defer_token_to_audio_start=True, router_ms=c_router_ms, llm_ms=c_llm_ms,
+                                )
+                    else:
+                        self._speak_reply_sse(
+                            reply, active_ent, voice_cfg, skip_tts, active_lang, emit,
+                            use_prep=use_prep, expression=turn_expr, user_text=effective_msg,
+                            defer_token_to_audio_start=True, router_ms=c_router_ms, llm_ms=c_llm_ms,
+                        )
                 elif reply:
                     beats = build_expression_timeline(
                         reply, user_text=effective_msg, cues=None, base_expr=turn_expr,
@@ -2084,9 +2308,8 @@ class UIBridge:
         try: reg, _cli = self._runtime(memory); self.set_state("EXECUTING"); return self._exec_tool(reg, "index_knowledge", {"path": path_arg} if path_arg else {})
         finally: memory.close(); self.set_state("IDLE")
 
-    def voice_start(self, lang: str = "auto") -> tuple[int, dict[str, Any]]:
-        norm_l = str(lang or "auto").strip().lower()
-        if norm_l not in {"auto", "en", "hinglish"}: return 400, {"error": "language must be 'auto', 'en', or 'hinglish'"}
+    def voice_start(self, lang: str = "en") -> tuple[int, dict[str, Any]]:
+        norm_l = "en"
         if not shutil.which("pw-record"): return 503, {"error": "pw-record not found on PATH."}
         with self.lock:
             if self.rec_proc is not None: return 409, {"error": "Already recording."}
@@ -2132,15 +2355,10 @@ class UIBridge:
         speaker.feed(reply)
         speaker.finish()
 
-    def _build_stt_vocab_prompt(self, active_lang: str) -> str:
-        lang = str(active_lang or "auto").strip().lower()
-        # Keep auto/hinglish prompts minimal (proper nouns + tech terms only) so Whisper
-        # never mimics conversational Hindi in broken Latin-script phonetic spelling.
-        if lang == "auto":
-            return "Aria, Leo, neural network, gradient descent, backpropagation, Python, Fedora, Ollama"
+    def _build_stt_vocab_prompt(self, active_lang: str = "en") -> str:
         core = [
             "Aria", "Leo", "neural network", "backpropagation", "gradient descent",
-            "Python", "PyTorch", "NumPy", "Fedora", "Konsole", "Dolphin",
+            "Python", "PyTorch", "NumPy", "SQLite", "Fedora", "Konsole", "Dolphin",
             "VS Code", "Ollama",
         ]
         try:
@@ -2169,12 +2387,11 @@ class UIBridge:
             wav_duration_seconds,
         )
         from assistant.voice.stt import transcribe_wav
-        from assistant.voice.translit import devanagari_to_roman
         memory, sid = MemoryStore(self.cfg.memory_db_path), self._current_session_id()
         self.tl.emit = emit
         cleaned, reply = "", ""
         voice_vibe_name = ""
-        voice_reply_lang = "hinglish" if lang == "hinglish" else "en"
+        voice_reply_lang = "en"
         turn_start_ms = time.monotonic() * 1000.0
         filler_end_ms = 0.0
         main_ready_ms = 0.0
@@ -2256,29 +2473,25 @@ class UIBridge:
         try:
             _stop_process(proc)
             self.set_state("THINKING")
-            req_lang = _norm_req_lang(lang, default="auto")
-            active_lang = "en" if req_lang == "en" else ("hinglish" if req_lang == "hinglish" else "en")
+            req_lang = "en"
+            active_lang = "en"
             pre_ent = self.active_entity()
             pre_vc, pre_skip = _entity_voice_cfg(self.cfg, pre_ent)
             wav_dur = wav_duration_seconds(wav_path)
             pre_tier = tier_for_wav_duration(wav_dur)
             if self.thinking_fillers and pre_tier and (not pre_skip) and pre_ent["kind"] != "pet":
                 _start_filler_pair(pre_ent["id"], pre_vc, active_lang, "", wav_dur_f=wav_dur, tier_override=pre_tier)
-            stt_lang: str | None = None if req_lang == "auto" else ("en" if req_lang == "en" else "hi")
-            init_p = self._build_stt_vocab_prompt(req_lang)
+            stt_lang = "en"
+            init_p = self._build_stt_vocab_prompt("en")
             try:
-                raw_tx, det_stt_lang = transcribe_wav(
+                raw_tx, _det_stt_lang = transcribe_wav(
                     wav_path, model_size=self.cfg.whisper_model, language=stt_lang,
                     beam_size=self.cfg.whisper_beam_size, initial_prompt=init_p,
                     condition_on_previous_text=self.cfg.whisper_condition_on_previous_text,
                     repetition_penalty=self.cfg.whisper_repetition_penalty,
                     no_repeat_ngram_size=self.cfg.whisper_no_repeat_ngram_size,
                 )
-                raw_str = str(raw_tx or "").strip()
-                cleaned = devanagari_to_roman(raw_str).strip()
-                active_lang = resolve_reply_language(raw_str, req_lang, detected_stt_lang=det_stt_lang)
-                if active_lang == "en" and cleaned != raw_str:
-                    active_lang = resolve_reply_language(cleaned, req_lang, detected_stt_lang=det_stt_lang)
+                cleaned = str(raw_tx or "").strip()
             finally:
                 wav_path.unlink(missing_ok=True)
             if not cleaned:
@@ -2288,14 +2501,13 @@ class UIBridge:
                 _cancel_filler()
                 self.interrupt_speaking()
                 emit("transcript", {"text": cleaned, "language": active_lang})
-                ack = "Theek hai, ruk gayi." if active_lang == "hinglish" else "Okay, stopping."
+                ack = "Okay, stopping."
                 self._emit_expression_event(emit, self.life.active_speaker, "soft_smile")
                 emit("token", {"text": ack})
                 self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": ack, "error": None}
                 return
             emit("transcript", {"text": cleaned, "language": active_lang})
-            is_piper = (self.cfg.voice_provider or "piper").strip().lower() == "piper"
-            use_prep = is_piper and (active_lang in {"hi", "hinglish"} or (self.cfg.voice_single_voice and "hi" in (self.cfg.voice_model or "").lower()))
+            use_prep = False
             reg, client = self._runtime(memory)
             ent_intent = _detect_entity_intent(cleaned, self.life)
             if ent_intent is not None:
@@ -2321,9 +2533,9 @@ class UIBridge:
             ent_id = active_ent["id"]
             voice_cfg, skip_tts = _entity_voice_cfg(self.cfg, active_ent)
             ent_names = {e["id"]: e["name"] for e in self.life.entities.list_entities()}
-            is_piper_v = (voice_cfg.voice_provider or "piper").strip().lower() == "piper"
-            use_prep = is_piper_v and (active_lang in {"hi", "hinglish"} or (voice_cfg.voice_single_voice and "hi" in (voice_cfg.voice_model or "").lower()))
-            is_edge_batch = (not skip_tts) and (voice_cfg.voice_provider or "").strip().lower() == "edge" and (not use_prep)
+            eff_prov_v = resolve_tts_provider(voice_cfg, active_lang)
+            use_prep = False
+            is_edge_batch = (not skip_tts) and eff_prov_v in {"edge", "kokoro"}
             live_speaker: _LiveSpeaker | None = None
             audio_sent = False
             def _emit_audio_start(meta: dict[str, Any] | None = None) -> None:
@@ -2353,10 +2565,15 @@ class UIBridge:
             places_v = self.life.list_places()
             cur_pid_v = str(self.life.snapshot().get("place_id") or "")
             cur_anchors_v = next((p.get("anchors") or [] for p in places_v if p.get("id") == cur_pid_v), [])
+            v_router_ms = 0.0
+            v_llm_ms = 0.0
+            t_rv = time.monotonic()
             intent_v = route_turn_intent(
                 client, cleaned, places_v, cur_anchors_v, is_voice_turn=True,
                 fallback_fn=lambda t: _intent_from_directives(t, is_voice_turn=True),
+                worlds_3d=bool(self.cfg.feature_worlds_3d),
             )
+            v_router_ms = (time.monotonic() - t_rv) * 1000.0
             self._apply_envelope_meta(
                 {"move_place": intent_v["move_place"], "move_anchor": intent_v["move_anchor"], "camera": intent_v["camera"], "expression": "neutral"},
                 emit, ent_id,
@@ -2389,11 +2606,10 @@ class UIBridge:
                 return
             if not intent_v["clean_prompt"] and (intent_v["camera"] != "keep" or intent_v["move_place"] or intent_v["move_anchor"]):
                 _cancel_filler()
-                hi = active_lang == "hinglish"
                 reply = (
-                    ("Aa gayi paas, bolo kya baat hai?" if hi else "Right here — what's up?")
+                    "Right here — what's up?"
                     if intent_v["camera"] == "closeup"
-                    else (("Theek hai, apni jagah ja rahi hoon." if hi else "Heading back to my spot.") if intent_v["camera"] == "room" else ("Theek hai, aa gayi." if hi else "Moved over."))
+                    else ("Heading back to my spot." if intent_v["camera"] == "room" else "Moved over.")
                 )
                 vcam_expr = "soft_smile" if intent_v["camera"] == "closeup" else "neutral"
                 self._emit_expression_event(emit, ent_id, vcam_expr)
@@ -2405,7 +2621,7 @@ class UIBridge:
                 return
             voice_turn_expr = "neutral"
             effective_v = intent_v["clean_prompt"] or cleaned
-            explicit_place_v = None if active_ent["kind"] == "pet" else _detect_explicit_place_request(effective_v, self.life)
+            explicit_place_v = None if (active_ent["kind"] == "pet" or not self.cfg.feature_worlds_3d) else _detect_explicit_place_request(effective_v, self.life)
             explicit = None if active_ent["kind"] == "pet" else (_detect_explicit_app_request(effective_v, self.cfg.desktop_apps) or explicit_place_v)
             if explicit is not None:
                 _cancel_filler()
@@ -2423,13 +2639,14 @@ class UIBridge:
                 learn_blk = build_learning_context(memory, effective_v, entity_id=ent_id, entity_names=ent_names)
                 learn_part = f"\n\n{learn_blk}" if learn_blk else ""
                 snap_v = self.life.snapshot("voice")
-                life_note = (
-                    f"Local time: {snap_v['local_time']} ({snap_v['time_slot']})."
-                    if self.cfg.ui_stage_mode == "portrait"
-                    else self.life.prompt_note("voice", entity=active_ent)
-                )
+                dt_note_v = format_local_datetime_note() if needs_datetime_grounding(effective_v) else ""
+                if self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
+                    wn_v = self.life.prompt_note("voice", entity=active_ent)
+                    life_note = f"{dt_note_v}\n{wn_v}".strip() if dt_note_v else wn_v
+                else:
+                    life_note = dt_note_v
                 life_part = f"\n\n{life_note}" if life_note else ""
-                if intent_v["camera"] != "keep" or intent_v["move_place"] or intent_v["move_anchor"]:
+                if self.cfg.feature_worlds_3d and (intent_v["camera"] != "keep" or intent_v["move_place"] or intent_v["move_anchor"]):
                     life_part += "\n\n[Action already done: moved/camera updated. Answer only the user's question directly without repeating move confirmations or refusing.]"
                 history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
                 vibe_v = analyze_turn_vibe(effective_v, history, time_slot=str(snap_v.get("time_slot") or "night"))
@@ -2438,51 +2655,108 @@ class UIBridge:
                 vibe_part_v = f"\n\n{format_vibe_note(vibe_v)}"
                 style_part_v = self._format_style_exemplars(memory, effective_v, ent_id, active_lang)
                 anti_rep_v = build_anti_repetition_note(history)
+                anti_q_v = build_anti_question_note(history, effective_v)
                 anti_rep_part_v = f"\n\n{anti_rep_v}" if anti_rep_v else ""
                 voice_turn_expr = vibe_v["expression_hint"]
                 voice_think = should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet"
+                voice_hint_txt = _VOICE_REPLY_HINT
                 static_sys_v, dynamic_sys_v = build_prompt_parts(
-                    _entity_system_prompt(self.cfg, active_ent) + "\n\n" + _VOICE_REPLY_HINT,
+                    _entity_system_prompt(self.cfg, active_ent, lang="en") + "\n\n" + voice_hint_txt,
                     learn_part=learn_part, life_part=life_part,
                     vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
                 )
-                msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_v}{_lang_inline_tag(active_lang)}"}]
-                if not skip_tts and not is_edge_batch:
-                    live_speaker = _LiveSpeaker(
-                        self, use_prep, lang=active_lang, voice_cfg=voice_cfg,
-                        on_audio_start=on_audio, on_mouth=_emit_mouth, pre_wait=_wait_filler,
-                    )
+                turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "")
+                msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *history, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
+                v_pipe: Any = None
+                v_pipe_audio_sent = False
+                v_ttft_ms = -1.0
+                v_gen = self.playback_gen if filler_thread is not None else self.next_playback_gen()
                 def _safe_emit(ev: str, payload: dict[str, Any]) -> None:
                     with emit_lock:
                         emit(ev, payload)
+                t_lv = time.monotonic()
+                if not skip_tts and eff_prov_v == "kokoro":
+                    from assistant.voice.providers.kokoro_provider import KokoroSentenceStreamer
+                    def _v_pipe_start(meta: dict[str, Any] | None = None) -> None:
+                        nonlocal v_pipe_audio_sent, main_audio_start_ms
+                        with emit_lock:
+                            if v_pipe_audio_sent: return
+                            v_pipe_audio_sent = True
+                            main_audio_start_ms = time.monotonic() * 1000.0
+                            self.set_state("SPEAKING")
+                            m = meta or {}
+                            cues = list(m.get("cues") or [])
+                            seg_txt = str(m.get("text") or "")
+                            beats = build_expression_timeline(
+                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=voice_turn_expr,
+                                expr_map=self.life.entities.load_expressions(ent_id),
+                            )
+                            emit("audio_start", {
+                                "entity_id": ent_id, "duration_ms": int(m.get("duration_ms") or 0),
+                                "cues": cues, "visemes": list(m.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "stream": True,
+                            })
+                    def _v_pipe_seg(meta: dict[str, Any]) -> None:
+                        with emit_lock:
+                            cues = list(meta.get("cues") or [])
+                            seg_txt = str(meta.get("text") or "")
+                            beats = build_expression_timeline(
+                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=voice_turn_expr,
+                                expr_map=self.life.entities.load_expressions(ent_id),
+                            )
+                            emit("audio_segment", {
+                                "entity_id": ent_id, "duration_ms": int(meta.get("duration_ms") or 0),
+                                "cues": cues, "visemes": list(meta.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "index": int(meta.get("index") or 1),
+                            })
+                    v_pipe = KokoroSentenceStreamer(
+                        voice_cfg, expression=voice_turn_expr,
+                        stop_check=lambda: self.is_playback_cancelled(v_gen),
+                        on_audio_start=_v_pipe_start, on_segment=_v_pipe_seg,
+                        on_amplitude=_emit_mouth, pre_wait=_wait_filler, t0=t_lv,
+                    )
+                elif not skip_tts and not is_edge_batch:
+                    live_speaker = _LiveSpeaker(
+                        self, use_prep, lang="en", voice_cfg=voice_cfg,
+                        on_audio_start=on_audio, on_mouth=_emit_mouth, pre_wait=_wait_filler,
+                    )
                 expr_emitted_v = False
                 def _on_expr_v(name: str) -> None:
                     nonlocal expr_emitted_v, voice_turn_expr
                     expr_emitted_v = True
                     voice_turn_expr = str(name or voice_turn_expr).strip().lower()
                     self._emit_expression_event(_safe_emit, ent_id, voice_turn_expr)
+                def _on_v_tok(chunk: str) -> None:
+                    nonlocal v_ttft_ms
+                    if v_ttft_ms < 0: v_ttft_ms = (time.monotonic() - t_lv) * 1000.0
+                    if v_pipe is not None:
+                        v_pipe.feed(_REPLY_EMOJI_RE.sub("", chunk))
+                    elif live_speaker is not None:
+                        live_speaker.feed(chunk)
                 try:
                     res, state = self._stream_buffered(
                         client, msgs, voice_think, _safe_emit,
-                        on_stream_tok=(live_speaker.feed if live_speaker else None),
+                        on_stream_tok=(_on_v_tok if (v_pipe is not None or live_speaker is not None) else None),
                         on_expr=_on_expr_v,
                         defer_emit=is_edge_batch and (live_speaker is None),
                     )
                 finally:
+                    v_llm_ms = (time.monotonic() - t_lv) * 1000.0
                     main_ready_ms = time.monotonic() * 1000.0
                     ready_event.set()
                 if not res.ok:
+                    if v_pipe: v_pipe.finish()
                     if live_speaker: live_speaker.finish()
                     emit("error", {"message": res.error or "model request failed"}); return
                 if state != "stream" and active_ent["kind"] != "pet" and (call := parse_tool_call(res.content)) is not None:
+                    if v_pipe: v_pipe.finish()
+                    v_pipe = None
                     if live_speaker: live_speaker.finish()
                     live_speaker = None
-                    reply = _strip_expr_global(self._run_tool_and_reply(reg, client, call, cleaned, active_lang, emit, voice=True)).strip()
+                    reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, call, cleaned, "en", emit, voice=True))
                     if not expr_emitted_v:
                         voice_turn_expr = infer_expression(reply, cleaned)
                         self._emit_expression_event(_safe_emit, ent_id, voice_turn_expr)
                 else:
-                    reply = _strip_expr_global(res.content).strip()
+                    reply = _clean_assistant_reply(res.content)
                     if not expr_emitted_v:
                         inferred_v = infer_expression(reply, cleaned)
                         voice_turn_expr = inferred_v if inferred_v != "soft_smile" else vibe_v["expression_hint"]
@@ -2498,41 +2772,90 @@ class UIBridge:
                         from assistant.voice.tts import build_proportional_cues
                         dur = max(0, len(reply) * 35)
                         _emit_audio_start({"duration_ms": dur, "cues": build_proportional_cues(reply, dur)})
+                    elif v_pipe is not None:
+                        try:
+                            if not v_pipe._started:
+                                v_pipe.feed_sentence(reply)
+                            v_pipe.finish()
+                            out_vp = v_pipe.wait()
+                            if not v_pipe_audio_sent:
+                                raise RuntimeError("Kokoro streamer produced no audio")
+                            audio_sent = True
+                            print(
+                                f"[TURN] provider=kokoro router={v_router_ms:.0f}ms ttft={max(0.0, v_ttft_ms):.0f}ms "
+                                f"llm_s1={out_vp['llm_s1_ms']:.0f}ms llm_total={v_llm_ms:.0f}ms "
+                                f"tts_s1={out_vp['tts_s1_ms']:.0f}ms total_to_audio={v_router_ms + out_vp['first_audio_ms']:.0f}ms",
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            print(f"[TTS fallback] kokoro pipe failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
+                            if v_pipe_audio_sent:
+                                audio_sent = True
+                            else:
+                                from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
+                                rate_v, pitch_v = prosody_for_expression(voice_turn_expr, fallback_rate=voice_cfg.voice_rate)
+                                fb_vc = _cfg_with(voice_cfg, voice_provider="edge")
+                                _wait_filler()
+                                fa, _timings = stream_edge_chunks_to_pwcat(reply, fb_vc, stop_check=lambda: self.is_playback_cancelled(v_gen), on_audio_start=_emit_audio_start, on_mouth=_emit_mouth, rate=rate_v, pitch=pitch_v)
+                                if not audio_sent: _emit_audio_start()
+                                print(f"[TURN] provider=edge router={v_router_ms:.0f}ms llm={v_llm_ms:.0f}ms tts_first={max(0.0, fa):.0f}ms total_to_audio={v_router_ms + v_llm_ms + max(0.0, fa):.0f}ms", flush=True)
                     elif is_edge_batch and live_speaker is None:
-                        from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
-                        rate_v, pitch_v = prosody_for_expression(voice_turn_expr, fallback_rate=voice_cfg.voice_rate)
                         gen = self.playback_gen if filler_thread is not None else self.next_playback_gen()
                         t0 = time.monotonic()
-                        try:
-                            import inspect
-                            sig = inspect.signature(stream_edge_chunks_to_pwcat).parameters
-                            kw: dict[str, Any] = {
-                                "stop_check": lambda: self.is_playback_cancelled(gen),
-                                "on_audio_start": _emit_audio_start,
-                            }
-                            if "on_mouth" in sig:
-                                kw["on_mouth"] = _emit_mouth
-                            if "rate" in sig:
-                                kw["rate"] = rate_v
-                            if "pitch" in sig:
-                                kw["pitch"] = pitch_v
-                            if "pre_wait" in sig:
-                                kw["pre_wait"] = _wait_filler
-                            else:
-                                _wait_filler()
-                            fa, _timings = stream_edge_chunks_to_pwcat(reply, voice_cfg, **kw)
-                            print(f"[TTS] lang={active_lang} provider=edge rate={rate_v} pitch={pitch_v} first_audio={int(max(0.0, fa))}ms total={int((time.monotonic() - t0) * 1000)}ms", flush=True)
-                            if not audio_sent:
-                                _emit_audio_start()
-                        except Exception as exc:
-                            print(f"[TTS error] edge-tts batch failed ({exc}); falling back to piper", file=sys.stderr, flush=True)
-                            if not self.is_playback_cancelled(gen):
-                                try:
+                        if eff_prov_v == "kokoro":
+                            try:
+                                from assistant.voice.providers.kokoro_provider import stream_kokoro_to_pwcat
+                                out_kv = stream_kokoro_to_pwcat(
+                                    reply, voice_cfg, expression=voice_turn_expr,
+                                    stop_check=lambda: self.is_playback_cancelled(gen),
+                                    on_audio_start=_emit_audio_start, on_amplitude=_emit_mouth,
+                                    pre_wait=_wait_filler,
+                                )
+                                fam_kv = float(out_kv.get("first_audio_ms") or 0.0) if isinstance(out_kv, dict) else 0.0
+                                print(f"[TTS] lang={active_lang} provider=kokoro voice={voice_cfg.voice_kokoro_voice} first_audio={int(fam_kv)}ms total={int((time.monotonic() - t0) * 1000)}ms", flush=True)
+                                print(f"[TURN] provider=kokoro router={v_router_ms:.0f}ms llm={v_llm_ms:.0f}ms tts_first={fam_kv:.0f}ms total_to_audio={v_router_ms + v_llm_ms + fam_kv:.0f}ms", flush=True)
+                                if not audio_sent:
+                                    _emit_audio_start()
+                                continue_edge = False
+                            except Exception as exc:
+                                print(f"[TTS fallback] kokoro failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
+                                continue_edge = not self.is_playback_cancelled(gen)
+                        else:
+                            continue_edge = True
+                        if continue_edge:
+                            from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
+                            rate_v, pitch_v = prosody_for_expression(voice_turn_expr, fallback_rate=voice_cfg.voice_rate)
+                            try:
+                                import inspect
+                                sig = inspect.signature(stream_edge_chunks_to_pwcat).parameters
+                                kw: dict[str, Any] = {
+                                    "stop_check": lambda: self.is_playback_cancelled(gen),
+                                    "on_audio_start": _emit_audio_start,
+                                }
+                                if "on_mouth" in sig:
+                                    kw["on_mouth"] = _emit_mouth
+                                if "rate" in sig:
+                                    kw["rate"] = rate_v
+                                if "pitch" in sig:
+                                    kw["pitch"] = pitch_v
+                                if "pre_wait" in sig:
+                                    kw["pre_wait"] = _wait_filler
+                                else:
                                     _wait_filler()
-                                    fb_cfg = _cfg_with(voice_cfg, voice_provider="piper", voice_single_voice=True, voice_model=voice_cfg.voice_fallback_model or voice_cfg.en_voice_model)
-                                    self._speak_sentences(reply, False, lang=active_lang, voice_cfg=fb_cfg, on_audio_start=on_audio, on_mouth=_emit_mouth)
-                                except Exception as fb_exc:
-                                    emit("audio_error", {"message": str(fb_exc)})
+                                fa, _timings = stream_edge_chunks_to_pwcat(reply, voice_cfg, **kw)
+                                print(f"[TTS] lang={active_lang} provider=edge rate={rate_v} pitch={pitch_v} first_audio={int(max(0.0, fa))}ms total={int((time.monotonic() - t0) * 1000)}ms", flush=True)
+                                print(f"[TURN] provider=edge router={v_router_ms:.0f}ms llm={v_llm_ms:.0f}ms tts_first={max(0.0, fa):.0f}ms total_to_audio={v_router_ms + v_llm_ms + max(0.0, fa):.0f}ms", flush=True)
+                                if not audio_sent:
+                                    _emit_audio_start()
+                            except Exception as exc:
+                                print(f"[TTS error] edge-tts batch failed ({exc}); falling back to piper", file=sys.stderr, flush=True)
+                                if not self.is_playback_cancelled(gen):
+                                    try:
+                                        _wait_filler()
+                                        fb_cfg = _cfg_with(voice_cfg, voice_provider="piper", voice_single_voice=True, voice_model=voice_cfg.voice_fallback_model or voice_cfg.en_voice_model)
+                                        self._speak_sentences(reply, False, lang=active_lang, voice_cfg=fb_cfg, on_audio_start=on_audio, on_mouth=_emit_mouth)
+                                    except Exception as fb_exc:
+                                        emit("audio_error", {"message": str(fb_exc)})
                     elif live_speaker is not None:
                         live_speaker.finish()
                     else:

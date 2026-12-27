@@ -164,7 +164,7 @@
       <div id="tab-settings" class="drawer-body hidden">
         <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="mini-seg active" data-settings-sub="glass">Glass</button>
-          <button type="button" class="mini-seg" data-settings-sub="worlds">Worlds</button>
+          <button type="button" class="mini-seg hidden" data-settings-sub="worlds">Worlds</button>
           <button type="button" class="mini-seg" data-settings-sub="assistant">Assistant</button>
         </div>
 
@@ -301,12 +301,22 @@
             </div>
           </div>
           <div class="settings-row">
-            <span>Reply Language</span>
-            <div class="pill-group" role="group" aria-label="Voice language">
-              <button type="button" class="mini-seg" data-lang="auto">Auto</button>
-              <button type="button" class="mini-seg active" data-lang="en">EN</button>
-              <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
-            </div>
+            <span>Voice Engine</span>
+            <select id="voice-provider-select" class="glass-select" aria-label="Voice Engine">
+              <option value="kokoro">Kokoro (Local CPU)</option>
+              <option value="auto">Auto (Kokoro / Edge fallback)</option>
+              <option value="edge">Edge (Online)</option>
+              <option value="piper">Piper (Offline)</option>
+            </select>
+          </div>
+          <div class="settings-row">
+            <span>Kokoro Voice</span>
+            <select id="kokoro-voice-select" class="glass-select" aria-label="Kokoro Voice">
+              <option value="af_heart">af_heart (softest)</option>
+              <option value="af_bella">af_bella</option>
+              <option value="af_sky">af_sky</option>
+              <option value="af_nova">af_nova</option>
+            </select>
           </div>
           <label class="toggle-row">
             <span>Voice-Synced Text</span>

@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS filler_telemetry (
 CREATE TABLE IF NOT EXISTS style_exemplars (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entity_id TEXT NOT NULL DEFAULT 'aria',
-    lang TEXT NOT NULL DEFAULT 'hinglish',
+    lang TEXT NOT NULL DEFAULT 'en',
     vibe TEXT NOT NULL DEFAULT '',
     user_text TEXT NOT NULL,
     assistant_reply TEXT NOT NULL,
@@ -180,7 +180,7 @@ CREATE TRIGGER IF NOT EXISTS style_exemplars_au AFTER UPDATE ON style_exemplars 
 END;
 """
 
-_VALID_FILLER_LANGS = frozenset({"hinglish", "en"})
+_VALID_FILLER_LANGS = frozenset({"en"})
 _VALID_FILLER_MOODS = frozenset({"thinking", "calm", "playful"})
 _VALID_FILLER_TIERS = frozenset({"short", "long", "bridge"})
 _VALID_EXEMPLAR_RATINGS = frozenset({"upvote", "downvote", "edit"})
@@ -220,49 +220,33 @@ def classify_exemplar_category(vibe: str = "", user_text: str = "", assistant_re
         return "honest_refusal"
     if any(k in a for k in ("moved over", "opened ", "reminder set", "heading back to my spot", "sent ", "camera updated")):
         return "action_ack"
-    if v == "warm_care" or any(k in u for k in ("tired", "stressed", "sad", "exhausted", "overwhelmed", "thak", "pareshan")):
+    if v == "warm_care" or any(k in u for k in ("tired", "stressed", "sad", "exhausted", "overwhelmed")):
         return "warm_care"
     if v == "focused_sharp" or any(k in u for k in ("explain", "debug", "error", "python", "gradient", "backprop", "sql", "code", "algorithm", "traceback")):
         return "tech_explain"
     return "casual_banter"
 _ARIA_SEED_FILLERS: tuple[tuple[str, str, str, str], ...] = (
     # short (~0.7-1.2s)
-    ("hinglish", "calm", "short", "Hmm..."),
-    ("hinglish", "thinking", "short", "Ek second..."),
-    ("hinglish", "calm", "short", "Achha, suno..."),
     ("en", "thinking", "short", "One sec..."),
     ("en", "thinking", "short", "Hmm, let's see..."),
+    ("en", "thinking", "short", "Hold on, let me think..."),
+    ("en", "playful", "short", "Ooh, I've got this..."),
     # long (~1.8-3.0s)
-    ("hinglish", "thinking", "long", "Ruko, sochne do... isko sahi se dekhti hoon..."),
-    ("hinglish", "thinking", "long", "Hmm, mujhe lagta hai ki... ek second, poora check karti hoon..."),
-    ("hinglish", "playful", "long", "Ready... 1, 2, 3... thoda soch ke best answer deti hoon..."),
     ("en", "thinking", "long", "Hold on, let me think through this properly..."),
     ("en", "thinking", "long", "Give me a second, checking all the details..."),
     # bridge (~1.5-2.2s, played only if main reply still isn't ready after Stage-1)
-    ("hinglish", "thinking", "bridge", "Bas ek second aur, final check kar rahi hoon..."),
-    ("hinglish", "calm", "bridge", "Thoda tricky hai, abhi batati hoon..."),
     ("en", "thinking", "bridge", "Almost there, just wrapping it up..."),
-    # legacy starter fillers kept for continuity
-    ("hinglish", "thinking", "short", "Ruko, sochne do..."),
-    ("hinglish", "thinking", "long", "Hmm, mujhe lagta hai ki..."),
-    ("hinglish", "thinking", "short", "Ek second, dekhti hoon..."),
-    ("hinglish", "thinking", "long", "Toh main batati hoon tumko..."),
-    ("hinglish", "playful", "short", "Ready... 1, 2, 3... boom!"),
-    ("hinglish", "playful", "long", "Arre ruko, mast idea aaya..."),
-    ("en", "thinking", "short", "Hold on, let me think..."),
-    ("en", "playful", "short", "Ready... 1, 2, 3... boom!"),
-    ("en", "playful", "short", "Ooh, I've got this..."),
 )
 
 _TRIVIAL_QUERIES = frozenset({
     "hi", "hii", "hiii", "hello", "hey", "heya", "yo", "sup",
     "ok", "okay", "k", "kk", "yes", "no", "yep", "nope",
-    "thanks", "thank you", "thx", "ty", "bye", "namaste", "hmm", "hm",
+    "thanks", "thank you", "thx", "ty", "bye", "hmm", "hm",
 })
 _STOPWORDS = frozenset({
     "a", "an", "the", "is", "are", "am", "was", "were", "be", "to", "of", "in",
     "on", "at", "for", "and", "or", "but", "it", "this", "that", "me", "my", "i",
-    "you", "your", "do", "does", "did", "can", "hai", "ho", "ka", "ki", "ke",
+    "you", "your", "do", "does", "did", "can",
 })
 
 
@@ -934,7 +918,7 @@ class MemoryStore:
         entity_id: str,
         user_text: str,
         assistant_reply: str,
-        lang: str = "hinglish",
+        lang: str = "en",
         vibe: str = "",
         source: str = "upvote",
         rejected_reply: str = "",
@@ -953,9 +937,7 @@ class MemoryStore:
         u_txt = scrub_pii(raw_u)
         a_txt = scrub_pii(raw_a)
         rej_txt = scrub_pii(raw_rej) if raw_rej else ""
-        norm_lang = str(lang or "en").strip().lower()
-        if norm_lang not in {"en", "hinglish"}:
-            norm_lang = "en"
+        norm_lang = "en"
         norm_src = str(source or "upvote").strip().lower()
         if norm_src not in _VALID_EXEMPLAR_RATINGS:
             norm_src = "upvote"
@@ -1046,9 +1028,7 @@ class MemoryStore:
         if limit <= 0:
             return []
         eid = str(entity_id or "aria").strip().lower() or "aria"
-        norm_lang = str(lang or "").strip().lower() if lang else None
-        if norm_lang not in {None, "en", "hinglish"}:
-            norm_lang = None
+        norm_lang = "en" if lang else None
         cleaned = re.sub(r"\s+", " ", str(query_text or "").strip()).lower().rstrip("!.?,")
         tokens = [tok for tok in _TOKEN_RE.findall(cleaned) if len(tok) >= 2 and tok not in _STOPWORDS]
         conn = self._require_conn()

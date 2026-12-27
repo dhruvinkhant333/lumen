@@ -10,18 +10,13 @@ from assistant.config import Config
 from assistant.voice.audio import AudioError, audio_tools_status, play_wav, record_push_to_talk
 from assistant.voice.providers import get_tts_provider
 from assistant.voice.stt import STTError, is_stt_available, transcribe_wav
-from assistant.voice.translit import devanagari_to_roman
 from assistant.voice.tts import TTSError, is_tts_available, synthesize_to_wav
 
-_VALID_LANGS = {None, "en", "hi", "hinglish"}
+_VALID_LANGS = {None, "en"}
 
 
 def _needs_speech_prep(language: str | None, cfg: Config) -> bool:
-    if (cfg.voice_provider or "piper").strip().lower() != "piper":
-        return False
-    if language in {"hi", "hinglish"}:
-        return True
-    return bool(cfg.voice_single_voice and "hi" in (cfg.voice_model or "").lower())
+    return False
 
 
 def _flag(ok: bool) -> str:
@@ -104,21 +99,11 @@ def talk_once(
     handle_chat_fn: Callable[[str], str],
     speech_prep_fn: Callable[[str], str] | None = None,
 ) -> str:
-    """Record push-to-talk audio, transcribe, chat, and speak the reply."""
+    """Record push-to-talk audio, transcribe in English, chat, and speak the reply."""
     if language not in _VALID_LANGS:
-        return (
-            f"Unsupported language: {language!r}. "
-            "Use 'en', 'hi', 'hinglish', or omit for auto-detect."
-        )
-    if language == "en":
-        stt_lang: str | None = "en"
-        init_prompt: str | None = None
-    elif language in {"hi", "hinglish"}:
-        stt_lang = "hi"
-        init_prompt = cfg.whisper_initial_prompt
-    else:
-        stt_lang = None
-        init_prompt = cfg.whisper_initial_prompt
+        return f"Unsupported language: {language!r}. English-only mode expects 'en'."
+    stt_lang = "en"
+    init_prompt = cfg.whisper_initial_prompt
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
@@ -141,22 +126,13 @@ def talk_once(
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
 
-    cleaned = devanagari_to_roman(transcript.strip()).strip()
+    cleaned = transcript.strip()
     if not cleaned:
         return "No speech detected."
-    lang_label = detected_lang or language or "auto"
-    print(f"[You ({lang_label})]: {cleaned}")
+    print(f"[You (en)]: {cleaned}")
     reply = handle_chat_fn(cleaned)
     if reply:
-        spoken = reply
-        if _needs_speech_prep(language, cfg) and speech_prep_fn is not None:
-            try:
-                converted = speech_prep_fn(reply).strip()
-                if converted:
-                    spoken = converted
-            except Exception:
-                spoken = reply
-        err = speak_text(spoken, cfg)
+        err = speak_text(reply, cfg)
         if err:
             print(f"[voice] {err}")
     return ""

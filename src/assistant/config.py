@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_HINGLISH_PROMPT = "exam, project, Python, code, AI, Data Science, Monday, Tuesday, reminder"
+DEFAULT_STT_PROMPT = "Aria, Leo, Python, AI, Data Science, neural network, gradient descent, SQLite, Fedora, Ollama"
 DEFAULT_DESKTOP_APPS: dict[str, list[str]] = {
     "vscode": ["code"],
     "browser": ["brave-browser", "google-chrome", "chromium", "firefox"],
@@ -103,28 +103,32 @@ class Config:
     whisper_condition_on_previous_text: bool = False
     whisper_repetition_penalty: float = 1.15
     whisper_no_repeat_ngram_size: int = 2
-    whisper_initial_prompt: str = DEFAULT_HINGLISH_PROMPT
-    voice_provider: str = "piper"
+    whisper_initial_prompt: str = DEFAULT_STT_PROMPT
+    voice_provider: str = "kokoro"
     voice_single_voice: bool = False
-    voice_model: str = "hi_IN-priyamvada-medium.onnx"
+    voice_model: str = "en_US-lessac-medium.onnx"
+    voice_kokoro_voice: str = "af_heart"
+    voice_kokoro_model_path: str = "data/models/kokoro/kokoro-v1.0.onnx"
+    voice_kokoro_voices_path: str = "data/models/kokoro/voices-v1.0.bin"
     voice_fallback_provider: str = "piper"
     voice_fallback_model: str = "en_US-lessac-medium.onnx"
-    voice_rate: str = "+4%"
-    voice_length_scale: float = 1.0
+    voice_rate: str = "+0%"
+    voice_length_scale: float = 0.97
     voice_lead_silence_ms: int = 300
     voice_max_pause_ms: int = 110
     voice_thinking_fillers: bool = False
     en_voice_model: str = "en_US-lessac-medium.onnx"
-    hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
+    hi_voice_model: str = "en_US-lessac-medium.onnx"
     ui_theme: str = "midnight"
     ui_layout: str = "split"
     ui_presence: str = "orb"
     ui_stage_mode: str = "portrait"
     ui_language: str = "en"
+    feature_worlds_3d: bool = False
     persona_name: str = "Aria"
     persona_user_name: str = "Leo"
     persona_gender: str = "female"
-    persona_tone: str = "warm, grounded, natural friend — concise, honest, never robotic or formal"
+    persona_tone: str = "warm, relaxed, down-to-earth close friend — natural everyday English, calm, caring, never poetic, robotic, or formal"
     desktop_confirm_open_app: bool = False
     desktop_app_permissions: dict[str, str] = field(default_factory=dict)
     desktop_apps: dict[str, list[str]] = field(
@@ -148,7 +152,7 @@ class Config:
     cloud_model: str = ""
 
     def _apply_json_settings(self) -> None:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "desktop": {}, "life": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -259,6 +263,13 @@ class Config:
             object.__setattr__(self, "voice_model", vm)
             if "hi" in vm.lower():
                 object.__setattr__(self, "hi_voice_model", vm)
+        for v_key, v_attr in (
+            ("kokoro_voice", "voice_kokoro_voice"),
+            ("kokoro_model_path", "voice_kokoro_model_path"),
+            ("kokoro_voices_path", "voice_kokoro_voices_path"),
+        ):
+            if isinstance(voice.get(v_key), str) and voice[v_key].strip():
+                object.__setattr__(self, v_attr, voice[v_key].strip())
         if isinstance(voice.get("fallback_provider"), str) and voice["fallback_provider"].strip():
             object.__setattr__(self, "voice_fallback_provider", voice["fallback_provider"].strip().lower())
         if isinstance(voice.get("rate"), str) and voice["rate"].strip():
@@ -288,8 +299,10 @@ class Config:
                 object.__setattr__(self, attr, ui[key].strip().lower())
         if isinstance(ui.get("stage_mode"), str) and ui["stage_mode"].strip().lower() in {"portrait", "world"}:
             object.__setattr__(self, "ui_stage_mode", ui["stage_mode"].strip().lower())
-        if isinstance(ui.get("language"), str) and ui["language"].strip().lower() in {"auto", "en", "hinglish"}:
-            object.__setattr__(self, "ui_language", ui["language"].strip().lower())
+        if isinstance(ui.get("language"), str) and ui["language"].strip().lower() == "en":
+            object.__setattr__(self, "ui_language", "en")
+        if isinstance(merged["features"].get("worlds_3d"), bool):
+            object.__setattr__(self, "feature_worlds_3d", merged["features"]["worlds_3d"])
 
     def __post_init__(self) -> None:
         self._apply_json_settings()

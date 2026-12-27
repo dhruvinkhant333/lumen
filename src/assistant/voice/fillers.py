@@ -12,21 +12,20 @@ if TYPE_CHECKING:
 FILLER_SAMPLE_RATE, FILLER_CHANNELS, FILLER_SAMPLE_WIDTH = 24000, 1, 2
 _BANNED_FILLER_TEXTS = frozenset({"got it, leo!", "got it, keeping it simple"})
 _STRESS_CUES = frozenset({
-    "tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress",
+    "tired", "sad", "stuck", "frustrated", "exhausted", "stress",
     "stressed", "upset", "anxious", "overwhelmed", "depressed", "lonely", "angry",
-    "annoyed", "hurt", "pareshan", "tension", "dukhi",
+    "annoyed", "hurt", "tension",
 })
 _COMPLEX_CUES = frozenset({
     "explain", "why", "how", "debug", "compare", "steps", "step", "architecture",
-    "difference", "farak", "samjhao", "detail", "details", "traceback", "algorithm",
-    "tradeoff", "analyze", "plan", "summarize", "code", "error", "fix", "kyun", "kaise",
+    "difference", "detail", "details", "traceback", "algorithm",
+    "tradeoff", "analyze", "plan", "summarize", "code", "error", "fix",
 })
 _COMMAND_RE = re.compile(
     r"^(?:(?:please|hey|aria|ok(?:ay)?)[,\s]+)*"
     r"(?:open|launch|start|go\s+(?:back\s+)?to|switch(?:\s+scene|\s+world|\s+place)?\s+to|"
     r"move(?:\s+over)?\s+to|take\s+me\s+to|head\s+to|sit\s+(?:at|on|by)|stand\s+(?:at|on|by)|"
-    r"bring|dismiss|send\s+.+\s+back)\b|"
-    r"\b(?:khol(?:o|\s+do)?|chalo|jao|bulao|wapas\s+jao)\s*[.!]*$",
+    r"bring|dismiss|send\s+.+\s+back)\b",
     re.IGNORECASE,
 )
 _WORD_RE = re.compile(r"[a-zA-Z0-9']+")
@@ -116,8 +115,8 @@ def synthesize_and_cache_filler(text: str, voice_id: str, rate: str = "+4%", cac
     if dest.is_file() and dest.stat().st_size > 0:
         return dest
     try:
-        from assistant.voice.providers.edge_provider import _decode_mp3_to_pcm, _fetch_mp3, apply_hinglish_hints
-        mp3 = _fetch_mp3(apply_hinglish_hints(clean), voice=vid, rate=str(rate or "+4%"), timeout_s=8.0)
+        from assistant.voice.providers.edge_provider import _decode_mp3_to_pcm, _fetch_mp3
+        mp3 = _fetch_mp3(clean, voice=vid, rate=str(rate or "+0%"), timeout_s=8.0)
         pcm = _decode_mp3_to_pcm(mp3)
         if not pcm:
             return None
@@ -205,7 +204,7 @@ def pick_adaptive_filler(
     want_tier = tier_override or estimate_filler_tier(user_text, think=think, kb_triggered=kb_triggered)
     if not want_tier:
         return None
-    lang = "hinglish" if str(lang_mode or "").strip().lower() in {"hi", "hinglish"} else "en"
+    lang = "en"
     stressed = is_stress_tone(user_text)
     blocked = {int(x) for x in list(recent_ids)[-3:]}
     rows = store.list_fillers(entity_id=entity_id, lang=lang, status="active", limit=150)
@@ -281,7 +280,7 @@ def pick_tuned_filler(
     row_t = store.get_filler_telemetry(bkey) if hasattr(store, "get_filler_telemetry") else None
     ema_ms = float(row_t["ema_latency_ms"]) if row_t else DEFAULT_BUCKET_LATENCY_MS.get(bkey, 2800.0)
     target_ms = ema_ms * 0.78
-    lang = "hinglish" if str(lang_mode or "").strip().lower() in {"hi", "hinglish"} else "en"
+    lang = "en"
     stressed = is_stress_tone(mood_hint)
     blocked = {int(x) for x in list(recent_ids)[-3:]}
     rows = store.list_fillers(entity_id=entity_id, lang=lang, status="active", limit=150)

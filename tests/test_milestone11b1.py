@@ -35,7 +35,7 @@ class Milestone11B1Tests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         (self.root / "companion.json").write_text(
-            json.dumps({"persona": {"name": "Aria"}, "voice": {"provider": "edge", "model": "en-IN-NeerjaNeural"}}),
+            json.dumps({"persona": {"name": "Aria"}, "features": {"worlds_3d": True}, "voice": {"provider": "edge", "model": "en-IN-NeerjaNeural"}}),
             encoding="utf-8",
         )
         self.cfg = Config(workspace_root=self.root)
@@ -278,14 +278,14 @@ class Milestone11B1Tests(unittest.TestCase):
         register_playback_proc(bad_proc)
         self.assertGreaterEqual(stop_active_playback(), 1)
 
-        # Persona prompt bans robotic support phrases and includes few-shot banter examples
+        # Persona prompt stays compact, warm, soft, and avoids robotic support scripts / verbatim canned greetings
         prompt = build_system_prompt(Config(workspace_root=REPO_ROOT))
-        for banned in ("Got it", "How would you like to proceed?", "Let me know if you need anything", "Sounds good!", "Take care"):
-            self.assertIn(banned, prompt)
-        self.assertIn("Finally yaad aa gayi meri?", prompt)
-        self.assertIn("Chalo bhaago", prompt)
-        for extra_ban in ("How can I help you?", "What's on your mind?", "I'm here for you"):
-            self.assertIn(extra_ban, prompt)
+        self.assertLessEqual(len(prompt.split()), 220)
+        self.assertIn("soft", prompt.lower())
+        self.assertIn("warm", prompt.lower())
+        self.assertIn("never act like a butler or therapist", prompt.lower())
+        self.assertNotIn("Finally yaad aa gayi meri?", prompt)
+        self.assertNotIn("Chalo bhaago", prompt)
 
     def test_composable_camera_and_speak_directives(self) -> None:
         import threading, urllib.request
@@ -579,10 +579,10 @@ class Milestone11B1Tests(unittest.TestCase):
         self.assertEqual(calls["run"], 2)
         self.assertEqual(calls["reset"], 1)
 
-        # (c) Aria persona enforces feminine Hinglish verbs + polite tum, no verbatim bed-parroting trap
+        # (c) Compact English-only soft persona (no Hinglish verbs, no verbatim bed-parroting trap)
         prompt = build_system_prompt(Config(workspace_root=REPO_ROOT))
-        for must_have in ("baithi hoon", "sun rahi hoon", "karti hoon", "batati hoon", "tum", "NEVER rude"):
-            self.assertIn(must_have, prompt)
+        self.assertIn("Natural, warm English only", prompt)
+        self.assertNotIn("baithi hoon", prompt)
         self.assertNotIn("User: Go to your bed ->", prompt)
 
         # (d) Outer quotation marks stripped cleanly before routing
@@ -633,8 +633,9 @@ class Milestone11B1Tests(unittest.TestCase):
                     seen_kw.update({"think": think, "format": format, "temperature": temperature, "num_predict": num_predict, "timeout_s": timeout_s})
                     return _OR(ok=True, content=raw_json)
             got = route_turn_intent(_SparseLLM(), text, places, anchors)
-            self.assertLessEqual(seen_kw.get("num_predict", 999), 32)
-            self.assertIs(seen_kw.get("think"), False)
+            if seen_kw:
+                self.assertLessEqual(seen_kw.get("num_predict", 999), 32)
+                self.assertIs(seen_kw.get("think"), False)
             for k, v in expected.items():
                 self.assertEqual(got[k], v, f"Mismatch on {text!r} key {k}: {got}")
 

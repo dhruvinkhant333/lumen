@@ -15,8 +15,8 @@ const EXPR_KEYS = ["neutral", "happy", "angry", "sad", "relaxed", "surprised", "
 const VRM0_MAP = { happy: "joy", sad: "sorrow", relaxed: "fun", angry: "angry", surprised: "surprised", neutral: "neutral" };
 const ROOM_CAM = { camZMul: 4.55, focusRatio: 0.64 };
 const CLOSEUP_CAM = { camZMul: 0.90, focusRatio: 0.80 };
-const PORTRAIT_CAM = { camZMul: 1.52, focusRatio: 0.76, xOffset: 0.33 };
-const PORTRAIT_CLOSE_CAM = { camZMul: 1.08, focusRatio: 0.81, xOffset: 0.33 };
+const PORTRAIT_CAM = { camZMul: 1.72, focusRatio: 0.73, xOffset: 0.33 };
+const PORTRAIT_CLOSE_CAM = { camZMul: 1.18, focusRatio: 0.79, xOffset: 0.33 };
 const ANCHOR_ALIAS = { study_desk: "desk", lounge_spot: "bed", lounge: "bed", couch: "bed", sofa: "bed" };
 const ACTIVITY_GAZE = {
   desk: { yaw: 0.42, pitch: -0.22 },
@@ -91,7 +91,9 @@ export class VRMStage {
     this._motion = new VRMMotionController();
     this._curBlend = { neutral: 1.0 }; this._targetBlend = { happy: 0.55, relaxed: 0.35 };
     this._targetTilt = 0.03; this._curTilt = 0;
-    this._state = "IDLE"; this._mouthTarget = 0; this._mouthCur = 0;
+    this._state = "IDLE"; this._mouthTarget = 0; this._mouthCur = 0; this._userTyping = false;
+    this._visemes = []; this._visemeStartMs = 0; this._visemeCur = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+    this._saccadeT = 0; this._saccadeX = 0; this._saccadeY = 0;
     this._ax = 0.32; this._ay = 0.72; this._asc = 1.0;
     this._tx = 0.32; this._ty = 0.72; this._tsc = 1.0;
     this._anchorId = ""; this._posture = "at_desk"; this._timeSlot = "night";
@@ -570,6 +572,20 @@ export class VRMStage {
   setAudioLevel(level) {
     this._mouthTarget = Math.max(0, Math.min(1, Number(level) || 0));
     if (this._mouthTarget > 0.04) this._idleSince = performance.now();
+    else if (this._mouthTarget === 0 && this._state !== "SPEAKING") this._visemes = [];
+  }
+  setVisemes(visemes) {
+    this._visemes = Array.isArray(visemes) ? visemes.slice() : [];
+    this._visemeStartMs = performance.now();
+  }
+  pushVisemes(visemes) {
+    if (!Array.isArray(visemes) || !visemes.length) return;
+    this._visemes = visemes.slice();
+    this._visemeStartMs = performance.now();
+  }
+  setUserTyping(on) {
+    this._userTyping = Boolean(on);
+    if (this._motion.setUserTyping) this._motion.setUserTyping(this._userTyping);
   }
 
   setExpression(name, spec, opts = {}) {
@@ -741,7 +757,7 @@ export class VRMStage {
       if (this._rimLight) this._rimLight.intensity = lerp(this._rimLight.intensity, 0.24, sk);
     }
 
-    const lookAtUser = this._state !== "THINKING" && (isClose || this.isPortrait() || this._state === "LISTENING" || this._state === "SPEAKING" || performance.now() < this._gazeUserUntil);
+    const lookAtUser = this._state !== "THINKING" && (isClose || this.isPortrait() || this._state === "LISTENING" || this._state === "SPEAKING" || this._userTyping || performance.now() < this._gazeUserUntil);
     this._curTilt = lerp(this._curTilt, this._targetTilt, springK(6.8, dt));
     this._motion.setHeadTilt(this._curTilt);
     this._motion.setMouthLevel(this._mouthCur);
@@ -754,10 +770,16 @@ export class VRMStage {
         this._idleYaw = lerp(this._idleYaw, -0.32 + Math.sin(this._t * 0.9) * 0.10, springK(4.2, dt));
         this._idlePitch = lerp(this._idlePitch, 0.20 + Math.cos(this._t * 0.7) * 0.05, springK(4.2, dt));
       } else if (lookAtUser) {
-        const dartX = this._state === "SPEAKING" ? Math.sin(this._t * 1.9) * 0.06 : Math.sin(this._t * 0.65) * 0.03;
-        const dartY = this._state === "SPEAKING" ? 0.02 + Math.cos(this._t * 2.4) * 0.025 : 0.02;
-        this._idleYaw = lerp(this._idleYaw, dartX, springK(5.2, dt));
-        this._idlePitch = lerp(this._idlePitch, dartY, springK(5.2, dt));
+        if (this._t >= this._saccadeT) {
+          this._saccadeT = this._t + (this._state === "SPEAKING" ? 1.4 + Math.random() * 1.4 : 2.1 + Math.random() * 2.2);
+          const span = this._state === "SPEAKING" ? 0.08 : 0.05;
+          this._saccadeX = (Math.random() - 0.5) * span;
+          this._saccadeY = 0.015 + (Math.random() - 0.5) * 0.035;
+        }
+        const dartX = this._saccadeX + (this._state === "SPEAKING" ? Math.sin(this._t * 1.9) * 0.025 : 0);
+        const dartY = this._saccadeY + (this._state === "SPEAKING" ? Math.cos(this._t * 2.4) * 0.015 : 0);
+        this._idleYaw = lerp(this._idleYaw, dartX, springK(7.5, dt));
+        this._idlePitch = lerp(this._idlePitch, dartY, springK(7.5, dt));
       } else if (this._t >= this._nextLook) {
         const act = ACTIVITY_GAZE[this._anchorId] || { yaw: 0.38, pitch: -0.14 };
         const briefUserGlance = Math.random() < 0.22;
@@ -806,12 +828,31 @@ export class VRMStage {
         }
       }
       try { em.setValue("blink", blinkVal); } catch (_e) {}
-      const active = m > 0.08;
-      try {
-        em.setValue("aa", active ? m * (0.72 + 0.26 * Math.sin(this._t * 16.5)) : m * 0.5);
-        em.setValue("oh", active ? m * Math.max(0, Math.sin(this._t * 11.2 + 1.1)) * 0.52 : 0);
-        em.setValue("ih", active ? m * Math.max(0, Math.cos(this._t * 13.4)) * 0.38 : 0);
-      } catch (_e) {}
+      const visKeys = ["aa", "ih", "ou", "ee", "oh"];
+      const visTargets = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+      if (this._visemes.length > 0 && (this._state === "SPEAKING" || m > 0.02)) {
+        const elMs = performance.now() - this._visemeStartMs;
+        let activeV = null;
+        for (let i = 0; i < this._visemes.length; i++) {
+          if (Number(this._visemes[i].t) <= elMs) activeV = this._visemes[i];
+          else break;
+        }
+        if (activeV && activeV.v && activeV.v !== "sil") {
+          const w = Math.max(0, Math.min(1, Number(activeV.w) || 0.7));
+          const energy = m > 0.04 ? (0.45 + m * 0.55) : 0.65;
+          if (activeV.v in visTargets) visTargets[activeV.v] = Math.min(1, w * energy);
+        }
+      } else {
+        const active = m > 0.08;
+        visTargets.aa = active ? m * (0.72 + 0.26 * Math.sin(this._t * 16.5)) : m * 0.5;
+        visTargets.oh = active ? m * Math.max(0, Math.sin(this._t * 11.2 + 1.1)) * 0.52 : 0;
+        visTargets.ih = active ? m * Math.max(0, Math.cos(this._t * 13.4)) * 0.38 : 0;
+      }
+      const vk = springK(18.0, dt);
+      for (const vn of visKeys) {
+        this._visemeCur[vn] = lerp(this._visemeCur[vn] || 0, visTargets[vn], vk);
+        try { em.setValue(vn, this._visemeCur[vn]); } catch (_e) {}
+      }
     }
 
     if (vrm.springBoneManager) {

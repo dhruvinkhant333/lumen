@@ -60,12 +60,9 @@ const confirmDeny = document.getElementById("confirm-deny");
 AriaPresence.init(roomStage);
 
 let thinkMode = "auto";
-let voiceLang = "en";
 try {
   const st = localStorage.getItem("companion_think_mode");
   if (st === "auto" || st === "on" || st === "off") thinkMode = st;
-  const sl = localStorage.getItem("companion_lang");
-  if (sl === "auto" || sl === "en" || sl === "hinglish") voiceLang = sl;
 } catch (_e) {}
 let isListening = false;
 let currentState = "IDLE";
@@ -80,10 +77,7 @@ function headers() {
 }
 
 function activeLang() {
-  const el = document.querySelector("[data-lang].active");
-  const val = (el?.dataset.lang || voiceLang || "en").toLowerCase();
-  voiceLang = (val === "hinglish" || val === "auto") ? val : "en";
-  return voiceLang;
+  return "en";
 }
 
 function applyEntitiesHud(entities, speakerId) {
@@ -810,6 +804,15 @@ function schedulePoll() {
   }, fast ? 400 : 2000);
 }
 
+function joinSegmentText(prev, next) {
+  const p = String(prev || "");
+  const n = String(next || "");
+  if (!p) return n.trimStart();
+  if (!n) return p;
+  if (/\s$/.test(p) || /^\s|^[,.;:!?\)\]]/.test(n)) return `${p}${n}`;
+  return `${p} ${n}`;
+}
+
 async function pollStatus() {
   try {
     const res = await fetch("/api/status");
@@ -837,14 +840,9 @@ async function pollStatus() {
         settingsCtrl.syncStageMode(s.ui.stage_mode);
         if (s.life) applyLifeSnapshot(s.life);
       }
-      if (s.ui.language) {
-        let savedLang = null;
-        try { savedLang = localStorage.getItem("companion_lang"); } catch (_e) {}
-        if (!savedLang && (s.ui.language === "auto" || s.ui.language === "en" || s.ui.language === "hinglish")) {
-          voiceLang = s.ui.language;
-          document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x.dataset.lang === voiceLang));
-        }
-      }
+    }
+    if (s.features && typeof s.features.worlds_3d === "boolean") {
+      settingsCtrl.setWorldsEnabled(s.features.worlds_3d);
     }
     setUIState(s.state);
     const pending = s.pending_confirmation || s.pending || null;
@@ -869,7 +867,8 @@ async function sendChat(message) {
   let revealed = false;
   let turnLang = activeLang();
   let turnVibe = "";
-  const lang = activeLang();
+  let streamedText = "";
+  const lang = "en";
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: headers(),
@@ -898,10 +897,12 @@ async function sendChat(message) {
       else if (ev === "audio_start") {
         clearBeatTimers();
         const finalTxt = (typeof data.text === "string" && data.text) ? data.text : fullText;
-        if (finalTxt) fullText = finalTxt;
+        if (data.stream && finalTxt) streamedText = finalTxt;
+        else if (finalTxt) fullText = finalTxt;
         voicePending = false;
         audioStarted = true;
         setUIState("SPEAKING");
+        if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes);
         if (!isReplay && !revealed && finalTxt) {
           revealed = true;
           if (settingsCtrl.isVoiceSyncEnabled()) revealSyncedText(assistant.body, finalTxt, data);
@@ -910,7 +911,20 @@ async function sendChat(message) {
             feed.scrollTop = feed.scrollHeight;
           }
         }
+      } else if (ev === "audio_segment") {
+        if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
+        const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
+        if (segTxt) {
+          streamedText = joinSegmentText(streamedText, segTxt);
+          if (activeRevealCancel) activeRevealCancel();
+          renderFormattedText(assistant.body, streamedText);
+          feed.scrollTop = feed.scrollHeight;
+          if (Array.isArray(data.expression_beats) && data.expression_beats.length) {
+            scheduleSilentBeats(data.expression_beats);
+          }
+        }
       } else if (ev === "audio_end" || ev === "audio_error") {
+        AriaPresence.setVisemes([]);
         AriaPresence.setAudioLevel(0);
         if (activeRevealCancel) activeRevealCancel();
         if (voicePending && fullText && !revealed) {
@@ -963,13 +977,16 @@ async function sendChat(message) {
         if (data.vibe) turnVibe = data.vibe;
         if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
         else {
-          const finalReply = fullText || data.reply || "";
+          const finalReply = fullText || data.reply || streamedText || "";
           if (voicePending && finalReply && !revealed) {
             voicePending = false;
             revealed = true;
             renderFormattedText(assistant.body, finalReply);
             feed.scrollTop = feed.scrollHeight;
-          } else if (!fullText && assistant.body.textContent === "Thinking...") {
+          } else if (streamedText && finalReply && assistant.body.textContent !== finalReply) {
+            renderFormattedText(assistant.body, finalReply);
+            feed.scrollTop = feed.scrollHeight;
+          } else if (!fullText && !streamedText && assistant.body.textContent === "Thinking...") {
             renderFormattedText(assistant.body, data.reply || "(empty reply)");
           }
           if (finalReply && !assistant.wrap.classList.contains("error")) {
@@ -1077,6 +1094,7 @@ async function stopVoiceStream() {
   let voicePending = syncText;
   let audioStarted = !syncText;
   let revealed = false;
+  let streamedText = "";
   let syncTimer = null;
   const flushInstant = () => {
     clearTimeout(syncTimer);
@@ -1084,13 +1102,15 @@ async function stopVoiceStream() {
     voicePending = false;
     if (!audioStarted) audioStarted = true;
     revealed = true;
-    if (assistant && fullText) { renderFormattedText(assistant.body, fullText); feed.scrollTop = feed.scrollHeight; }
+    const best = fullText || streamedText;
+    if (assistant && best) { renderFormattedText(assistant.body, best); feed.scrollTop = feed.scrollHeight; }
   };
   const startSynced = (meta) => {
     clearTimeout(syncTimer);
     if (revealed) return;
     const finalTxt = (typeof meta?.text === "string" && meta.text) ? meta.text : fullText;
-    if (finalTxt) fullText = finalTxt;
+    if (meta?.stream && finalTxt) streamedText = finalTxt;
+    else if (finalTxt) fullText = finalTxt;
     voicePending = false;
     audioStarted = true;
     revealed = true;
@@ -1101,7 +1121,7 @@ async function stopVoiceStream() {
     }
   };
   try {
-    const lang = activeLang();
+    const lang = "en";
     const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -1122,9 +1142,22 @@ async function stopVoiceStream() {
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
-      else if (ev === "audio_start") startSynced(data);
-      else if (ev === "audio_end") { AriaPresence.setAudioLevel(0); flushInstant(); }
-      else if (ev === "audio_error") { AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "audio_start") { if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes); startSynced(data); }
+      else if (ev === "audio_segment") {
+        if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
+        const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
+        if (segTxt && assistant) {
+          streamedText = joinSegmentText(streamedText, segTxt);
+          if (activeRevealCancel) activeRevealCancel();
+          renderFormattedText(assistant.body, streamedText);
+          feed.scrollTop = feed.scrollHeight;
+          if (Array.isArray(data.expression_beats) && data.expression_beats.length) {
+            scheduleSilentBeats(data.expression_beats);
+          }
+        }
+      }
+      else if (ev === "audio_end") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "audio_error") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
       else if (ev === "tool" && assistant) {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`
@@ -1188,12 +1221,6 @@ document.querySelectorAll("[data-think]").forEach((b) => b.addEventListener("cli
   thinkMode = b.dataset.think;
   try { localStorage.setItem("companion_think_mode", thinkMode); } catch (_e) {}
   document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x === b));
-}));
-document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x.dataset.lang === voiceLang));
-document.querySelectorAll("[data-lang]").forEach((b) => b.addEventListener("click", () => {
-  voiceLang = b.dataset.lang;
-  try { localStorage.setItem("companion_lang", voiceLang); } catch (_e) {}
-  document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x === b));
 }));
 
 memRefresh.addEventListener("click", loadMemories);
@@ -1288,8 +1315,16 @@ form.addEventListener("submit", (e) => {
   input.style.height = "auto";
   sendChat(msg);
 });
-input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
-input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${Math.min(120, input.scrollHeight)}px`; });
+let typingTimer = null;
+const _signalTyping = (on) => {
+  clearTimeout(typingTimer);
+  AriaPresence.setUserTyping(Boolean(on));
+  if (on) typingTimer = setTimeout(() => AriaPresence.setUserTyping(false), 1800);
+};
+input.addEventListener("focus", () => _signalTyping(true));
+input.addEventListener("blur", () => _signalTyping(false));
+input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); _signalTyping(false); form.requestSubmit(); } });
+input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${Math.min(120, input.scrollHeight)}px`; _signalTyping(Boolean(input.value.trim())); });
 
 let savedTheme = "midnight";
 try { savedTheme = localStorage.getItem("companion_theme") || "midnight"; } catch (_e) {}

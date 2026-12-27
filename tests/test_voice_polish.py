@@ -74,7 +74,7 @@ class TestVoicePolish(unittest.TestCase):
         with patch.dict(os.environ, _env_without_whisper_model(), clear=True):
             default_cfg = Config(workspace_root=self.tmp)
             self.assertEqual(default_cfg.whisper_model, "small")
-            self.assertEqual(default_cfg.hi_voice_model, "hi_IN-priyamvada-medium.onnx")
+            self.assertEqual(default_cfg.hi_voice_model, "en_US-lessac-medium.onnx")
             self.assertEqual(default_cfg.whisper_beam_size, 1)
             self.assertIsInstance(default_cfg.whisper_initial_prompt, str)
             prompt_lower = default_cfg.whisper_initial_prompt.lower()
@@ -109,20 +109,18 @@ class TestVoicePolish(unittest.TestCase):
             transcript, detected = transcribe_wav(
                 wav, model_size="small", language=None, beam_size=5, initial_prompt=prompt
             )
-        self.assertEqual((transcript, detected), ("Hello dost", "hi"))
+        self.assertEqual((transcript, detected), ("Hello dost", "en"))
         tx_call = next(c for c in calls if "kwargs" in c)
         self.assertEqual(tx_call["kwargs"]["beam_size"], 5)
         self.assertEqual(tx_call["kwargs"]["initial_prompt"], prompt)
-        self.assertIsNone(tx_call["kwargs"]["language"])
+        self.assertEqual(tx_call["kwargs"]["language"], "en")
 
     def test_talk_once_language_modes_banner_and_cleanup(self) -> None:
         with patch.dict(os.environ, _env_without_whisper_model(), clear=True):
             cfg = Config(workspace_root=self.tmp)
         cases = [
-            ("hinglish", "hi", cfg.whisper_initial_prompt),
-            (None, None, cfg.whisper_initial_prompt),
-            ("hi", "hi", cfg.whisper_initial_prompt),
-            ("en", "en", None),
+            (None, "en", cfg.whisper_initial_prompt),
+            ("en", "en", cfg.whisper_initial_prompt),
         ]
         for mode, expected_lang, expected_prompt in cases:
             recorded_wavs: list[Path] = []
@@ -168,12 +166,12 @@ class TestVoicePolish(unittest.TestCase):
             patch("assistant.voice.session.record_push_to_talk", side_effect=_fake_record_err),
             patch("assistant.voice.session.transcribe_wav", side_effect=STTError("boom")),
         ):
-            msg = talk_once("hinglish", cfg, lambda text: text)
+            msg = talk_once("en", cfg, lambda text: text)
         self.assertIn("boom", msg)
         self.assertTrue(err_wavs and all(not p.exists() for p in err_wavs))
 
     def test_system_prompt_voice_status_and_slash_dispatch(self) -> None:
-        self.assertIn("hinglish", SYSTEM_PROMPT.lower())
+        self.assertIn("english only", SYSTEM_PROMPT.lower())
         self.assertIn('{"tool": "<name>", "args": {...}}', SYSTEM_PROMPT)
         self.assertIn("/talk", HELP_TEXT)
 
@@ -187,11 +185,10 @@ class TestVoicePolish(unittest.TestCase):
         registry = PermissionRegistry(self.tmp, self.tmp / "audit.jsonl", confirm_cb=lambda _p: False)
         chat_fn = lambda text: text
         with patch("assistant.voice.session.talk_once", return_value="ok") as mock_talk:
-            should_exit, output = _handle_slash("/talk hinglish", registry, cfg=cfg, chat_fn=chat_fn)
+            should_exit, output = _handle_slash("/talk en", registry, cfg=cfg, chat_fn=chat_fn)
         self.assertFalse(should_exit)
         self.assertEqual(output, "ok")
-        self.assertEqual(mock_talk.call_args.args, ("hinglish", cfg, chat_fn))
-        self.assertIsNotNone(mock_talk.call_args.kwargs.get("speech_prep_fn"))
+        self.assertEqual(mock_talk.call_args.args, ("en", cfg, chat_fn))
 
     def test_prepend_lead_silence_and_priyamvada_fallback(self) -> None:
         models_dir = self.tmp / "models" / "voice"
@@ -231,8 +228,6 @@ class TestVoicePolish(unittest.TestCase):
         with patch.dict(os.environ, _env_without_whisper_model(), clear=True):
             cfg = Config(workspace_root=self.tmp)
         for mode, expect_prep, expected_spoken in [
-            ("hinglish", True, "पायथन टॉपिक"),
-            ("hi", True, "पायथन टॉपिक"),
             ("en", False, "Python topic"),
         ]:
             prep_calls: list[str] = []

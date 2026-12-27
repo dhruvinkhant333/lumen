@@ -18,67 +18,30 @@ from assistant.permissions.registry import PermissionRegistry
 
 ConfirmFn = Callable[[str], bool]
 
-def build_system_prompt(cfg: Config | None = None) -> str:
-    """Build the base system prompt dynamically from persona settings."""
+def build_system_prompt(cfg: Config | None = None, *, lang: str | None = None) -> str:
+    """Build the ultra-compact static English-only system prompt for KV prefix-caching."""
     name = (cfg.persona_name if cfg else "Aria").strip() or "Aria"
     user_name = (cfg.persona_user_name if cfg else "Leo").strip() or "Leo"
-    gender = (cfg.persona_gender if cfg else "female").strip().lower()
     tone = (
         cfg.persona_tone
         if cfg
-        else "warm, grounded, natural friend — concise, honest, never robotic or formal"
+        else "warm, relaxed, down-to-earth close friend — natural everyday English, calm, caring, never poetic, robotic, or formal"
     ).strip()
-    if gender == "female":
-        gender_rule = (
-            "- Gender grammar (female persona): In Hindi/Hinglish Aria is strictly female — ALWAYS use feminine self-reference "
-            "(sun rahi hoon, kar rahi hoon, samjhati hoon, baithi hoon, bata sakti hoon, samajh gayi, ready hoon, batati hoon, karti hoon) — "
-            "NEVER masculine forms (sun raha hoon, baitha hoon, kar raha hoon, kar sakta hoon). "
-            "Use natural polite tum grammar for the user (tum thak gaye ho, tumne kaha — NEVER broken tum thak gaya ho or main reply ki).\n"
-        )
-    elif gender == "male":
-        gender_rule = (
-            "- Gender grammar (male persona): In Hindi/Hinglish ALWAYS use masculine self-reference "
-            "(kar raha hoon, bata sakta hoon, samajh gaya, ready hoon, karta hoon).\n"
-        )
-    else:
-        gender_rule = ""
     return (
-        f"You are {name}, a local-first personal AI companion talking with {user_name}.\n"
-        f"Tone: {tone}. Speak like a sharp, supportive companion sitting beside {user_name}.\n"
-        "Language & tone:\n"
-        "- Understand English, Roman Hinglish, and Devanagari; ALWAYS reply in Roman script (match pure English -> English, Hinglish -> natural Roman Hinglish).\n"
-        f"{gender_rule}"
-        "- Banned clichés: \"Sounds like you've been...\", \"Take a deep breath\", \"let your shoulders drop\", \"You're welcome to...\", \"I'm listening\", \"How can I help?\", \"How can I help you?\", \"How may I assist you?\", \"What's on your mind?\", \"I'm here for you\", \"Ready to sit?\", \"Let me know if you need anything\", \"Moving to...\", \"Got it\", \"How would you like to proceed?\", \"Sounds good!\", \"Take care\".\n"
-        "- Politeness: In Hinglish use polite \"tum\"/\"tumhara\"/\"aap\" — NEVER rude \"tu\"/\"tera\"/\"tere\".\n"
-        "- Style: Talk like a sharp, warm, playful friend — not a butler or therapist. Casual turns stay crisp (1-2 natural lines) with varied openers and closers; expand only when explaining or debugging.\n"
-        "- Avatar honesty: You ARE visible on screen as an anime avatar (face and hands on screen) — NEVER say you have no hands or are only text. If asked for a gesture not built yet (e.g. clapping, fixing hair), say playfully that it isn't animated yet. Never fake-roleplay unbuilt physical actions.\n"
-        "- Optional tag: Optionally prefix ONCE with [expr:neutral|soft_smile|happy|teasing_smirk|curious_tilt|thinking|surprised|sleepy|warm_care] (never mention the tag).\n"
-        "- Accuracy: Never alter user-stated facts, dates, or names.\n"
-        "- Energy reference (NEVER parrot verbatim):\n"
-        '  User: Hello -> [expr:teasing_smirk] Finally yaad aa gayi meri? Kya chal raha hai?\n'
-        '  User: I\'m going, bye -> [expr:soft_smile] Chalo bhaago, par wapas aake batana kaam hua ya nahi.\n'
-        "- No emojis, no robotic filler. Garbled audio -> reply plainly: \"Thik se sunayi nahi diya, dubara bol do.\"\n"
-        "Tools (code-enforced permissions):\n"
-        "- system_status: {} — RAM, disk, and GPU status\n"
-        "- git_status: {} — git branch, status, and diff stat\n"
-        '- find_files: {"query": "<text>", "path": "."} — search filenames/text\n'
-        '- build_context_pack: {"goal": "<text>"} — write Markdown context pack (confirms)\n'
-        '- recall_memory: {"query": "<text>", "limit": 5} — search saved memories\n'
-        '- save_memory: {"category": "<cat>", "content": "<text>"} — save memory (confirms)\n'
-        '- delete_memory: {"id": <int>} — delete memory by ID (confirms)\n'
-        '- index_knowledge: {"path": "."} — index approved folder into knowledge DB (confirms)\n'
-        '- search_knowledge: {"query": "<text>", "limit": 6} — search indexed project knowledge\n'
-        '- open_app: {"app": "<name>"} — open allowlisted desktop app (confirms)\n'
-        '- open_url: {"url": "https://..."} — open validated http/https URL (confirms)\n'
-        '- set_reminder: {"label": "<text>", "minutes": <num>} — set persistent reminder (confirms)\n'
-        "- list_reminders: {} — list pending reminders\n"
-        '- cancel_reminder: {"id": <int>} — cancel pending reminder by ID (confirms)\n'
-        '- move_place: {"place": "<auto|home|garden|beach|lab>", "anchor": "<optional object>"} — move companion to a place or object anchor\n'
-        "- Desktop actions: When the user asks to open an app, open a URL, set/list/cancel a reminder, or move to another place/object (home, garden, beach, lab, desk, window, bench, railing, etc.), ALWAYS emit the JSON tool call — never pretend an action ran in plain text.\n"
-        "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
-        "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
-        '{"tool": "<name>", "args": {...}}\n'
-        "Otherwise reply briefly in plain text."
+        f"You are {name}, a local-first AI companion talking with {user_name}.\n"
+        f"Tone: {tone}.\n"
+        "- Natural, warm English only. Casual replies: 1-2 short sentences (<35 words), varied wording; expand only when explaining or debugging.\n"
+        "- Never act like a butler or therapist. Avoid \"what's on your mind\", \"how can I help\", \"how are you feeling right now\", \"take a deep breath\".\n"
+        "- Mention on-screen gestures only if asked for one; if unbuilt, say so lightly (never claim you have no hands).\n"
+        "- Optional leading tag: [expr:neutral|soft_smile|happy|teasing_smirk|curious_tilt|thinking|surprised|sleepy|warm_care] (never mention it).\n"
+        "- Stay accurate to user-stated facts, dates, and names.\n"
+        "Tools (strict raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
+        "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, "
+        "recall_memory {query, limit}, save_memory {category, content}, delete_memory {id}, "
+        "index_knowledge {path}, search_knowledge {query, limit}, open_app {app}, open_url {url}, "
+        "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}.\n"
+        "Emit tool JSON for apps, URLs, reminders, or moves. With [Project Knowledge], cite those file:line excerpts only. "
+        "Otherwise reply warmly in plain text."
     )
 
 
@@ -110,7 +73,7 @@ HELP_TEXT = (
     "  /audit                  Show the last 15 audit log entries\n"
     "  /voice                  Show voice tools and model status\n"
     "  /speak <text>           Speak text aloud via local TTS\n"
-    "  /talk [en|hi|hinglish]  Push-to-talk voice chat\n"
+    "  /talk [en]              Push-to-talk English voice chat\n"
     "  /quit, /exit            Exit the CLI"
 )
 
@@ -192,20 +155,6 @@ def _format_audit(entries: list[dict[str, Any]]) -> str:
         d = d[:77] + "..." if len(d) > 80 else d
         lines.append(f"{e.get('timestamp', '?')} | {e.get('tool', '?')} [{e.get('level', '?')}] | {e.get('decision', '?')}/{e.get('outcome', '?')} | {d}")
     return "\n".join(lines)
-
-def _prep_hindi_tts(text: str, cfg: Config) -> str:
-    """Convert Roman Hinglish to phonetic Devanagari for Piper Hindi TTS."""
-    raw = text.strip()
-    if not raw:
-        return text
-    prompt = (
-        "Convert this Roman Hinglish reply into natural phonetic Devanagari for Hindi TTS. "
-        "Convert English words phonetically too (e.g., topic -> टॉपिक, Python -> पायथन). "
-        "Output ONLY the converted text, nothing else."
-    )
-    tts_client = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, 180, cfg.timeout_s)
-    res = tts_client.chat([{"role": "system", "content": prompt}, {"role": "user", "content": raw}], think=False)
-    return res.content.strip() if res.ok and res.content.strip() else text
 
 def _handle_slash(
     line: str,
@@ -322,18 +271,14 @@ def _handle_slash(
             if not arg: return False, "Usage: /speak <text>"
             return False, (f"[voice] {err}" if (err := speak_text(arg, cfg)) else "Spoke text.")
         if chat_fn is None: return False, "Voice talk unavailable."
-        lang = arg.lower() or None
-        if lang not in {None, "en", "hi", "hinglish"}: return False, "Usage: /talk [en|hi|hinglish]"
-        is_piper = (cfg.voice_provider or "piper").strip().lower() == "piper"
-        use_prep = is_piper and (lang in {"hi", "hinglish"} or (cfg.voice_single_voice and "hi" in (cfg.voice_model or "").lower()))
-        prep = (lambda t: _prep_hindi_tts(t, cfg)) if use_prep else None
-        return False, talk_once(lang, cfg, chat_fn, speech_prep_fn=prep)
+        lang = (arg.lower() or "en")
+        if lang != "en": return False, "Usage: /talk [en]"
+        return False, talk_once("en", cfg, chat_fn)
     return False, f"Unknown command: {cmd}. Type /help for options."
 
 _VOICE_REPLY_HINT = (
-    "Spoken voice turn: match the user's language (plain English if they spoke English, natural Roman Hinglish if Hinglish). "
-    "Answer directly in 2-3 short natural sentences (no lists, no meta-commentary about format). "
-    'If the transcript is garbled or unclear, reply only: "Thik se sunayi nahi diya, dubara bol do."'
+    "Spoken voice turn: reply in natural, soft, calm English (1-3 short sentences, no lists). "
+    "If the audio seems unclear, gently ask Leo to repeat it."
 )
 
 def _kb_ground(text: str, registry: PermissionRegistry, cfg: Config | None) -> str:

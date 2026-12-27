@@ -8,8 +8,16 @@ from typing import Any
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
-_EXPR_PREFIX_RE = re.compile(r"^\s*\[expr:([a-z0-9_-]+)\]\s*", re.IGNORECASE)
-_EXPR_ANY_RE = re.compile(r"\s*\[expr:([a-z0-9_-]+)\]\s*", re.IGNORECASE)
+_EXPR_NAMES = ("neutral", "soft_smile", "happy", "teasing_smirk", "curious_tilt", "thinking", "surprised", "sleepy", "warm_care")
+_EXPR_ALT = "|".join(sorted(_EXPR_NAMES, key=len, reverse=True))
+_EXPR_PREFIX_RE = re.compile(
+    rf"^\s*\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*))\]\s*",
+    re.IGNORECASE,
+)
+_EXPR_ANY_RE = re.compile(
+    rf"\s*\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*))\]\s*",
+    re.IGNORECASE,
+)
 
 _OLD_ARIA_PERSONA = (
     "warm, grounded, natural friend — concise, honest, never robotic or formal. "
@@ -56,14 +64,26 @@ _V7_ARIA_PERSONA = (
     "(no dead ends, no repeated sentence openers, no therapy scripts). Stay crisp on coding/debugging. "
     "Never fake-roleplay physical actions you cannot perform."
 )
-_NEW_ARIA_PERSONA = (
+_V8_ARIA_PERSONA = (
     "sharp, warm, playful close friend beside Leo — not a butler or therapist. "
     "Strictly female Hinglish (sun rahi hoon, kar rahi hoon, baithi hoon; polite tum, never tu/tera/tere). "
     "Keep banter tight and varied; stay crisp on coding/debugging. "
-    "You appear on screen as an anime avatar with a face and hands — never claim you have no hands; "
-    "if asked for an unbuilt gesture (clapping, fixing hair), say playfully that it isn't animated yet."
+    "Only mention your on-screen hands/gestures if Leo asks for a physical gesture (never on trivia or normal chat); "
+    "if an asked gesture isn't animated yet (clapping, fixing hair), say so playfully instead of claiming you have no hands."
 )
-_LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA, _V4_ARIA_PERSONA, _V5_ARIA_PERSONA, _V6_ARIA_PERSONA, _V7_ARIA_PERSONA})
+_V9_ARIA_PERSONA = (
+    "soft, warm, calm, gentle, reassuring close companion beside Leo — affectionate, unhurried, low-pressure, "
+    "never edgy, snarky, robotic, or formal. "
+    "Keep casual replies concise and natural with varied phrasing; stay clear and direct on coding or debugging. "
+    "Only mention on-screen gestures when Leo specifically asks for one — if it is not animated yet, say so gently."
+)
+_NEW_ARIA_PERSONA = (
+    "warm, relaxed, down-to-earth close friend beside Leo — natural everyday English, easygoing, calm, genuinely caring, "
+    "never poetic, dreamy, edgy, robotic, or therapist-like. "
+    "Keep casual replies short (1-2 crisp sentences) with varied phrasing; stay clear and direct on coding or debugging. "
+    "Only mention on-screen gestures when Leo asks for one — if it is not animated yet, say so plainly."
+)
+_LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA, _V4_ARIA_PERSONA, _V5_ARIA_PERSONA, _V6_ARIA_PERSONA, _V7_ARIA_PERSONA, _V8_ARIA_PERSONA, _V9_ARIA_PERSONA})
 
 DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
     "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
@@ -78,18 +98,30 @@ DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
 }
 
 
+def _pick_valid_expr(raw_tag: str | None) -> str | None:
+    if not raw_tag:
+        return None
+    low = raw_tag.strip().lower()
+    if low in _EXPR_NAMES:
+        return low
+    for part in _EXPR_NAMES:
+        if part in low:
+            return part
+    return low or None
+
+
 def extract_expression_tag(text: str) -> tuple[str | None, str]:
-    """Strip any [expr:<name>] tag from text and return (first_expr_name_or_None, clean_text)."""
+    """Strip any [expr:<name>] or bare [<expr>] tag from text and return (first_expr_name_or_None, clean_text)."""
     raw = str(text or "")
     expr_name: str | None = None
     m = _EXPR_PREFIX_RE.match(raw)
     if m:
-        expr_name = m.group(1).strip().lower()
+        expr_name = _pick_valid_expr(m.group(1) or m.group(2))
         raw = raw[m.end():]
     if expr_name is None:
         m_any = _EXPR_ANY_RE.search(raw)
         if m_any:
-            expr_name = m_any.group(1).strip().lower()
+            expr_name = _pick_valid_expr(m_any.group(1) or m_any.group(2))
     cleaned = _EXPR_ANY_RE.sub(" ", raw)
     return expr_name, cleaned.strip() if raw.lstrip().startswith("[") or raw.rstrip().endswith("]") else cleaned
 
@@ -106,7 +138,7 @@ DEFAULT_ENTITIES: dict[str, dict[str, Any]] = {
         "tagline": "Warm everyday companion",
         "persona": _NEW_ARIA_PERSONA,
         "home_worlds": ["home", "rooftop"],
-        "voice": {"provider": "edge", "voice_id": "en-IN-NeerjaNeural", "rate": "+4%"},
+        "voice": {"provider": "kokoro", "voice_id": "af_heart", "rate": "+0%"},
         "theme_preset": {"theme": "warm", "accent": "amber"},
         "tools": {"kb_auto": False, "desktop_apps": True, "reminders": True},
     },
@@ -202,6 +234,8 @@ class EntityRegistry:
                             "sharp, warm, playfully teasing close friend",
                             "polite, warm, witty close friend",
                             "sharp, affectionate, real close friend",
+                            "sharp, warm, playful close friend",
+                            "soft, warm, calm, gentle, reassuring close companion",
                         ))
                         if isinstance(cur, dict) and is_legacy:
                             cur["persona"] = _NEW_ARIA_PERSONA

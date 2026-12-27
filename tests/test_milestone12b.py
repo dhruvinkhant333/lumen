@@ -286,11 +286,10 @@ class Milestone12BTests(unittest.TestCase):
         self.assertIn("Ready for the next one?", note)
 
         prompt = build_system_prompt(self.cfg)
-        self.assertIn("anime avatar", prompt.lower())
+        self.assertIn("on-screen gestures", prompt.lower())
         self.assertIn("no hands", prompt.lower())
-        self.assertIn("isn't animated yet", prompt.lower())
-        self.assertIn("anime avatar", _NEW_ARIA_PERSONA.lower())
-        self.assertIn("isn't animated yet", _NEW_ARIA_PERSONA.lower())
+        self.assertIn("on-screen gestures", _NEW_ARIA_PERSONA.lower())
+        self.assertIn("not animated yet", _NEW_ARIA_PERSONA.lower())
 
     def test_edge_timeout_formats_classname_omits_zero_pitch_and_en_default(self) -> None:
         import asyncio

@@ -35,9 +35,9 @@ export class VRMMotionController {
   constructor() {
     this._t = 0; this._state = "idle"; this._posture = "at_desk";
     this._greetTimer = 0; this._reactTimer = 0; this._headTilt = 0; this._mouth = 0;
-    this._closeup = false; this._lookAtUser = false; this._roomMode = false; this._portraitMode = false;
+    this._closeup = false; this._lookAtUser = false; this._roomMode = false; this._portraitMode = false; this._typing = false;
     this._clips = new Map(); this._actions = new Map(); this._mixer = null; this._curAction = null; this._curKey = "";
-    this._nextGlance = 3.2 + Math.random() * 3.0;
+    this._nextGlance = 2.6 + Math.random() * 2.4;
     this._glanceYaw = 0.22; this._glancePitch = -0.06; this._baseHipsY = null;
   }
 
@@ -100,6 +100,7 @@ export class VRMMotionController {
   setMouthLevel(level) { this._mouth = clamp(Number(level) || 0, 0, 1); }
   setCloseup(on) { this._closeup = Boolean(on); }
   setLookAtUser(on) { this._lookAtUser = Boolean(on); }
+  setUserTyping(on) { this._typing = Boolean(on); }
   triggerGreeting(durationSec = 1.6) { this._greetTimer = Math.max(0.4, Number(durationSec) || 1.6); this._state = "greeting"; }
   triggerReaction(durationSec = 2.8) { this._reactTimer = Math.max(this._reactTimer, clamp(Number(durationSec) || 2.8, 0.8, 4.5)); }
 
@@ -131,14 +132,14 @@ export class VRMMotionController {
     if (this.hasCustomClip(activeState)) return;
 
     const base = POSTURE_BASES[this._posture] || POSTURE_BASES.at_desk;
-    const t = this._t, breath = Math.sin(t * 1.55), sway = Math.sin(t * 0.58), k = clamp(step * 6.5, 0.05, 0.45);
+    const t = this._t, breath = Math.sin(t * 1.55) + 0.3 * Math.sin(t * 0.78), sway = Math.sin(t * 0.52) + 0.38 * Math.sin(t * 0.29), k = clamp(step * 7.2, 0.06, 0.48);
     const hips = bone("hips"), spine = bone("spine"), chest = bone("chest");
     const lSh = bone("leftShoulder"), rSh = bone("rightShoulder"), lArm = bone("leftUpperArm"), rArm = bone("rightUpperArm");
     const lLow = bone("leftLowerArm"), rLow = bone("rightLowerArm"), lHand = bone("leftHand"), rHand = bone("rightHand");
     const lLeg = bone("leftUpperLeg"), rLeg = bone("rightUpperLeg"), lKnee = bone("leftLowerLeg"), rKnee = bone("rightLowerLeg");
     if (hips && this._baseHipsY === null) this._baseHipsY = hips.position.y;
 
-    const reacting = this._reactTimer > 0, pGain = this._portraitMode ? 1.28 : 1.0;
+    const reacting = this._reactTimer > 0, pGain = this._portraitMode ? 1.32 : 1.0;
     if (activeState === "idle" && !this._lookAtUser && !reacting) {
       if (t >= this._nextGlance) {
         const glanceUser = Math.random() < (this._portraitMode ? 0.52 : 0.22);
@@ -150,33 +151,36 @@ export class VRMMotionController {
       this._glanceYaw = lerp(this._glanceYaw, 0, k); this._glancePitch = lerp(this._glancePitch, 0, k);
     }
 
-    let spineX = base.spineX + breath * 0.012, spineY = sway * (this._portraitMode ? 0.026 : 0.022), spineZ = sway * 0.016;
-    let headX = this._glancePitch + breath * (this._portraitMode ? 0.012 : 0.008), headY = this._glanceYaw, headZ = this._headTilt * pGain + Math.sin(t * 0.72) * (this._portraitMode ? 0.022 : 0.014);
-    let lShZ = -(base.shoulderDrop + breath * 0.008), rShZ = base.shoulderDrop + breath * 0.008;
-    let lArmX = base.armFwd, lArmY = 0.0, lArmZ = -(base.armDrop + breath * 0.012);
-    let rArmX = base.armFwd, rArmY = 0.0, rArmZ = base.armDrop + breath * 0.012;
-    let lElbow = base.elbowY + Math.sin(t * 0.9) * 0.03, rElbow = base.elbowY + Math.cos(t * 0.9) * 0.03;
-    let lHandZ = -(base.handZ + Math.sin(t * 1.1) * 0.015), rHandZ = base.handZ + Math.cos(t * 1.1) * 0.015, hipBob = 0;
+    let spineX = base.spineX + breath * (this._portraitMode ? 0.024 : 0.016), spineY = sway * (this._portraitMode ? 0.044 : 0.026), spineZ = (this._portraitMode ? 0.020 : 0.0) + sway * (this._portraitMode ? 0.028 : 0.018);
+    let headX = this._glancePitch + breath * (this._portraitMode ? 0.018 : 0.010), headY = this._glanceYaw + sway * (this._portraitMode ? 0.026 : 0.0), headZ = this._headTilt * pGain + Math.sin(t * 0.72) * (this._portraitMode ? 0.032 : 0.016);
+    let lShZ = -(base.shoulderDrop + breath * 0.024), rShZ = base.shoulderDrop + breath * 0.024;
+    let lArmX = base.armFwd - (this._portraitMode ? 0.09 + Math.sin(t * 0.75) * 0.025 : 0), lArmY = 0.0, lArmZ = -(base.armDrop + breath * 0.026);
+    let rArmX = base.armFwd - (this._portraitMode ? 0.07 + Math.cos(t * 0.68) * 0.025 : 0), rArmY = 0.0, rArmZ = base.armDrop + breath * 0.026;
+    let lElbow = base.elbowY + (this._portraitMode ? 0.18 : 0) + Math.sin(t * 0.88) * 0.06, rElbow = base.elbowY + (this._portraitMode ? 0.15 : 0) + Math.cos(t * 0.92) * 0.06;
+    let lHandZ = -(base.handZ + Math.sin(t * 1.15) * 0.038), rHandZ = base.handZ + Math.cos(t * 1.05) * 0.038, hipBob = 0;
 
-    if (activeState === "listening") {
-      spineX += 0.045; headX -= 0.03; headZ += 0.075; lElbow += 0.08; rElbow += 0.08;
+    if (activeState === "listening" || (this._typing && activeState === "idle")) {
+      const lean = activeState === "listening" ? 0.068 : 0.052;
+      spineX += lean; headX -= 0.032; headZ += activeState === "listening" ? 0.088 : 0.064; lElbow += 0.12; rElbow += 0.12;
     } else if (activeState === "thinking") {
       const ponder = Math.sin(t * 1.15), drift = Math.cos(t * 0.78);
-      spineX += 0.025 + breath * 0.01; headX -= 0.075 + ponder * 0.022; headY -= 0.085 + drift * 0.04; headZ += 0.115 + ponder * 0.025;
-      lArmX = -0.10; rArmX = -0.14; lElbow = 0.22; rElbow = 0.36;
+      spineX += 0.032 + breath * 0.014; headX -= 0.082 + ponder * 0.026; headY -= 0.092 + drift * 0.045; headZ += 0.135 + ponder * 0.028;
+      lArmX = -0.14; rArmX = -0.18; lElbow = 0.28; rElbow = 0.42;
     } else if (activeState === "speaking") {
-      const m = this._mouth, cad = Math.sin(t * 4.8), cad2 = Math.cos(t * 3.4), gain = (this._closeup || this._portraitMode) ? 1.3 : 1.0;
-      spineX += 0.02 + m * 0.025 + cad * 0.008; headX += m * 0.055 * gain * Math.sin(t * 6.8); headZ += cad2 * 0.04 * gain * (0.35 + m * 0.65);
-      lArmX = clamp(lArmX - m * 0.08, -0.18, 0.04); rArmX = clamp(rArmX - m * 0.10, -0.18, 0.04);
-      lElbow = 0.18 + m * 0.18 * (0.5 + 0.5 * cad); rElbow = 0.20 + m * 0.20 * (0.5 - 0.5 * cad);
-      lHandZ = -0.05 - m * 0.03 * cad2; rHandZ = 0.05 + m * 0.03 * cad;
+      const m = this._mouth, env = 0.55 + 0.45 * Math.sin(t * 1.85), cad = Math.sin(t * 4.2), cad2 = Math.cos(t * 2.9), nodBeat = Math.sin(t * 2.4) * 0.042, gain = (this._closeup || this._portraitMode) ? 1.35 : 1.0;
+      const talk = Math.max(m, env * 0.62);
+      spineX += 0.028 + talk * 0.036 + cad * 0.014; spineY += cad2 * 0.032; headX += m * 0.058 * gain * Math.sin(t * 5.8) + nodBeat; headZ += cad2 * 0.055 * gain * (0.4 + talk * 0.6);
+      lArmZ = -(1.19 - talk * 0.065 * (0.5 + 0.5 * cad)); rArmZ = 1.19 - talk * 0.065 * (0.5 - 0.5 * cad);
+      lArmX = clamp(lArmX - talk * 0.14 - Math.max(0, cad) * 0.05, -0.22, 0.06); rArmX = clamp(rArmX - talk * 0.16 - Math.max(0, -cad) * 0.05, -0.22, 0.06);
+      lElbow = 0.26 + talk * 0.26 * (0.5 + 0.5 * cad); rElbow = 0.28 + talk * 0.26 * (0.5 - 0.5 * cad);
+      lHandZ = -0.05 - talk * 0.062 * cad2; rHandZ = 0.05 + talk * 0.062 * cad;
     } else if (activeState === "greeting") {
       const nod = Math.sin(t * 5.2), wave = Math.sin(t * 7.8);
-      spineX += 0.03; headZ += 0.09; headX += 0.04 * Math.max(0, nod);
-      rArmX = -0.16; rArmZ = 1.12; rElbow = 0.36 + wave * 0.16; rHandZ = 0.04 + wave * 0.05;
+      spineX += 0.04; headZ += 0.10; headX += 0.05 * Math.max(0, nod);
+      rArmX = -0.18; rArmZ = 1.12; rElbow = 0.38 + wave * 0.16; rHandZ = 0.04 + wave * 0.06;
     } else if (reacting) {
       const rPhase = Math.sin(this._reactTimer * 3.4);
-      spineX += 0.03; headX += 0.045 * rPhase; headZ += 0.055; lElbow += 0.08; rElbow += 0.10 + 0.05 * Math.max(0, rPhase);
+      spineX += 0.038; headX += 0.055 * rPhase; headZ += 0.072; lElbow += 0.12; rElbow += 0.15 + 0.08 * Math.max(0, rPhase);
     }
 
     lArmZ = clamp(lArmZ, -1.28, -1.12); rArmZ = clamp(rArmZ, 1.12, 1.28);
@@ -198,8 +202,8 @@ export class VRMMotionController {
       setRot(lLeg, 0, 0, 0, k); setRot(rLeg, 0, 0, 0, k); setRot(lKnee, 0, 0, 0, k); setRot(rKnee, 0, 0, 0, k);
     }
 
-    if (hips && this._baseHipsY !== null) { hips.position.y = lerp(hips.position.y, this._baseHipsY + hipBob, k); hips.rotation.y = lerp(hips.rotation.y, sway * 0.012, k); }
-    setRot(spine, spineX, spineY, spineZ, k); setRot(chest, breath * 0.018, 0, 0, k); setRot(head, headX, headY, headZ, k);
+    if (hips && this._baseHipsY !== null) { hips.position.y = lerp(hips.position.y, this._baseHipsY + hipBob, k); hips.rotation.y = lerp(hips.rotation.y, sway * 0.022, k); }
+    setRot(spine, spineX, spineY, spineZ, k); setRot(chest, breath * 0.032, sway * 0.016, 0, k); setRot(head, headX, headY, headZ, k);
     setRot(lSh, 0, 0, clamp(lShZ, -0.08, 0.0), k); setRot(rSh, 0, 0, clamp(rShZ, 0.0, 0.08), k);
     setRot(lArm, lArmX, lArmY, lArmZ, k); setRot(rArm, rArmX, rArmY, rArmZ, k);
     setRot(lLow, lLowX, lLowY, lLowZ, k); setRot(rLow, rLowX, rLowY, rLowZ, k);

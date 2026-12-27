@@ -25,8 +25,12 @@ TURN_ENVELOPE_SCHEMA: dict[str, Any] = {
     "required": ["expression", "camera", "move_place", "move_anchor", "speak", "repeat_last", "reply"],
     "additionalProperties": False,
 }
-_EXPR_TAG_RE = re.compile(r"\s*\[expr:[a-z0-9_-]+\]\s*", re.IGNORECASE)
-_PARTIAL_EXPR_RE = re.compile(r"\[(?:e(?:x(?:p(?:r(?::[a-z0-9_-]*)?)?)?)?)?$", re.IGNORECASE)
+_EXPR_TOKEN_ALT = "|".join(sorted(VALID_EXPRESSIONS, key=len, reverse=True))
+_EXPR_TAG_RE = re.compile(
+    rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+|(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*)\]\s*",
+    re.IGNORECASE,
+)
+_PARTIAL_EXPR_RE = re.compile(r"\[[a-z_:]{0,28}$", re.IGNORECASE)
 _STR_RES = {k: re.compile(rf'"{k}"\s*:\s*"((?:\\.|[^"\\])*)"') for k in ("expression", "camera", "move_place", "move_anchor")}
 _BOOL_RES = {k: re.compile(rf'"{k}"\s*:\s*(true|false)\b', re.IGNORECASE) for k in ("speak", "repeat_last")}
 _REPLY_START_RE = re.compile(r'"reply"\s*:\s*"')

@@ -25,6 +25,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=None, help="Override loopback port (default: 8765 or COMPANION_UI_PORT).")
     args = parser.parse_args()
     server = create_server(port=args.port)
+    server.bridge.prewarm_tts()
+    server.bridge.prewarm_ollama()
     if server.bridge.thinking_fillers:
         server.bridge.warm_fillers()
     host, port = server.server_address[:2]

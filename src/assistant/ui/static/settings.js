@@ -70,6 +70,8 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const entitiesModalList = document.getElementById("entities-modal-list");
   const voiceSyncToggle = document.getElementById("voice-sync-toggle");
   const thinkingFillersToggle = document.getElementById("thinking-fillers-toggle");
+  const voiceProviderSelect = document.getElementById("voice-provider-select");
+  const kokoroVoiceSelect = document.getElementById("kokoro-voice-select");
 
   const infoModel = document.getElementById("info-model");
   const infoKb = document.getElementById("info-kb");
@@ -474,14 +476,34 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (infoModel) infoModel.textContent = data.info?.model || "—";
       if (infoKb) infoKb.textContent = `KB ${data.info?.kb_count ?? 0}`;
       if (infoVoice) {
+        const prov = data.info?.voice_provider || "—";
+        const model = data.info?.voice_model || "—";
         const rate = data.info?.voice_rate ? ` · ${data.info.voice_rate}` : "";
-        infoVoice.textContent = `${data.info?.voice_provider || "—"} (${data.info?.voice_model || "—"})${rate}`;
+        infoVoice.textContent = `${prov} (${model})${rate}`;
       }
       if (infoPersona) infoPersona.textContent = data.info?.persona_name || "Aria";
       if (thinkingFillersToggle && typeof data.voice?.thinking_fillers === "boolean") {
         thinkingFillersToggle.checked = data.voice.thinking_fillers;
       }
+      if (voiceProviderSelect && data.voice?.provider) {
+        voiceProviderSelect.value = data.voice.provider;
+      }
+      if (kokoroVoiceSelect && data.voice?.kokoro_voice) {
+        kokoroVoiceSelect.value = data.voice.kokoro_voice;
+      }
+      if (data.features && typeof data.features.worlds_3d === "boolean") {
+        setWorldsEnabled(data.features.worlds_3d);
+      }
     } catch (_e) {}
+  }
+
+  function setWorldsEnabled(enabled) {
+    const show = Boolean(enabled);
+    const tabBtn = document.querySelector('[data-settings-sub="worlds"]');
+    const pane = document.getElementById("settings-worlds");
+    if (tabBtn) tabBtn.classList.toggle("hidden", !show);
+    if (!show && pane) pane.classList.add("hidden");
+    if (!show && tabBtn?.classList.contains("active")) switchSubTab("glass");
   }
 
   function syncThemeButtons(theme) {
@@ -561,6 +583,24 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
         });
       } catch (_e) {}
     });
+    if (voiceProviderSelect) voiceProviderSelect.addEventListener("change", async () => {
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST", headers: headers(),
+          body: JSON.stringify({ voice: { provider: voiceProviderSelect.value } }),
+        });
+        if (res.ok) loadAssistantSettings();
+      } catch (_e) {}
+    });
+    if (kokoroVoiceSelect) kokoroVoiceSelect.addEventListener("change", async () => {
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST", headers: headers(),
+          body: JSON.stringify({ voice: { kokoro_voice: kokoroVoiceSelect.value } }),
+        });
+        if (res.ok) loadAssistantSettings();
+      } catch (_e) {}
+    });
     if (appsModalClose) appsModalClose.addEventListener("click", closeAppsModal);
     if (appsModalBackdrop) appsModalBackdrop.addEventListener("click", (ev) => { if (ev.target === appsModalBackdrop) closeAppsModal(); });
     if (appsSearchInput) appsSearchInput.addEventListener("input", renderAppsList);
@@ -593,6 +633,6 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   return {
     bind, loadGlassSettings, switchSubTab, loadWorld, renderWorld, interactAnchor,
     loadAssistantSettings, loadApps, loadEntities, summonEntity, dismissEntity,
-    syncThemeButtons, syncStageMode, isVoiceSyncEnabled: () => voiceSyncEnabled,
+    syncThemeButtons, syncStageMode, setWorldsEnabled, isVoiceSyncEnabled: () => voiceSyncEnabled,
   };
 }

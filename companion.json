@@ -6,16 +6,19 @@
     "name": "Aria",
     "user_name": "Leo",
     "gender": "female",
-    "tone": "warm, grounded, natural friend — concise, honest, never robotic or formal"
+    "tone": "warm, relaxed, down-to-earth close friend — natural everyday English, calm, caring, never poetic, robotic, or formal"
   },
   "voice": {
-    "provider": "edge",
+    "provider": "kokoro",
     "single_voice": true,
-    "model": "en-IN-NeerjaNeural",
+    "model": "en-US-AvaNeural",
+    "kokoro_voice": "af_heart",
+    "kokoro_model_path": "data/models/kokoro/kokoro-v1.0.onnx",
+    "kokoro_voices_path": "data/models/kokoro/voices-v1.0.bin",
     "fallback_provider": "piper",
     "fallback_model": "en_US-lessac-medium.onnx",
-    "rate": "+4%",
-    "length_scale": 0.92,
+    "rate": "+0%",
+    "length_scale": 0.97,
     "lead_silence_ms": 150,
     "max_pause_ms": 110,
     "thinking_fillers": false
@@ -25,6 +28,9 @@
     "condition_on_previous_text": false,
     "repetition_penalty": 1.15,
     "no_repeat_ngram_size": 2
+  },
+  "features": {
+    "worlds_3d": false
   },
   "ui": {
     "theme": "midnight",

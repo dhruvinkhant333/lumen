@@ -6,6 +6,8 @@ import inspect, json, re, time
 from collections.abc import Callable
 from typing import Any
 
+from assistant.ui import future_world_intents as _fw
+
 _NEGATE_SPEECH_RE = re.compile(
     r"(?:\bdon'?t\s+speak\b|\bdo\s+not\s+speak\b|\bbolna\s+mat\b|\bmat\s+bol(?:o|na)?\b|\bsilently\b|\bchup\s+chap\b)",
     re.IGNORECASE,
@@ -50,12 +52,9 @@ def detect_typed_voice_mode(text: str) -> bool | None:
     if _TYPED_VOICE_ON_RE.search(raw):
         return True
     return None
-_PURE_CAM_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:go\s+back|come\s+closer?|wapas\s+ja(?:o|iye)?|paas\s+aa(?:o|iye)?|pass\s+aa(?:o|iye)?)[.!?\s]*$",
-    re.IGNORECASE,
-)
-_CHAIR_DESK_RE = re.compile(r"\b(?:chair|kursi|cher|study\s+desk|study\s+table|\bdesk\b)\b", re.IGNORECASE)
-_BED_LOUNGE_RE = re.compile(r"\b(?:bed|lounge|so\s*jao|sojao|couch|sofa)\b", re.IGNORECASE)
+_PURE_CAM_RE = _fw.PURE_CAM_RE
+_CHAIR_DESK_RE = _fw.CHAIR_DESK_RE
+_BED_LOUNGE_RE = _fw.BED_LOUNGE_RE
 
 SPEAK_MODES = ("none", "speak_reply", "repeat_last", "say_exact")
 CAMERA_MODES = ("keep", "closeup", "room")
@@ -77,32 +76,24 @@ INTENT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_CUE_ROOTS = (
+_SPEECH_CUE_ROOTS = (
     "speak", "speek", "say", "voice", "aloud", "loud", "read", "audio",
-    "bol", "suna", "aawaz", "awaz", "again", "agian", "agin", "repeat",
-    "dobara", "baar", "silent", "quiet", "mute", "close", "zoom", "paas",
-    "pass", "samne", "idhar", "back", "wapas", "waps", "door", "spot",
-    "bed", "desk", "window", "chair", "kursi", "cher", "table", "baith", "petho", "khidki",
-    "lounge", "move", "go to", "jao",
-    "aao", "chalo",
+    "bol", "suna", "aawaz", "awaz", "repeat", "agian", "agin",
+    "dobara", "silent", "quiet", "mute",
 )
+_CUE_ROOTS = (*_SPEECH_CUE_ROOTS, *_fw.WORLD_CUE_ROOTS)
 
-_ROUTER_PROMPT = (
+_SPEECH_ROUTER_PROMPT = (
     "Output ONLY tiny sparse JSON (omit empty keys, {} if normal chat):\n"
-    "s:\"r\"(speak reply)|\"p\"(repeat last)|\"q\"(say exact phrase q)\n"
-    "c:\"in\"(closeup)|\"out\"(room); pl:<place id>; an:<anchor id>; only:true(no question left)\n"
-    "Negation/trap (\"don't speak\",\"bolna mat\",\"silently\",\"voice recognition\",\"say I have a list\",\"close to crashing\")->omit s/c.\n"
+    "s:\"r\"(speak reply)|\"p\"(repeat last reply ONLY if explicitly asked to replay/repeat)|\"q\"(say exact phrase q); only:true(no question left)\n"
+    "Negation/trap (\"don't speak\",\"silently\",\"voice recognition\",\"say I have a list\",\"do that again\",\"try again\")->{}\n"
     "Examples:\n"
     "\"explain tuple with voice\"->{\"s\":\"r\"}\n"
-    "\"go back and explain list with voice\"->{\"s\":\"r\",\"c\":\"out\"}\n"
-    "\"come close and say leo\"->{\"s\":\"q\",\"q\":\"Leo\",\"c\":\"in\",\"only\":true}\n"
-    "\"bas hey leo bol de\"->{\"s\":\"q\",\"q\":\"Hey Leo\",\"only\":true}\n"
-    "\"speak agian\"/\"ek baar aur suna\"/\"dobara bol ke sunao\"->{\"s\":\"p\",\"only\":true}\n"
-    "\"come close\"->{\"c\":\"in\",\"only\":true}\n"
-    "\"go back to bed and explain sets silently\"->{\"c\":\"out\",\"an\":\"bed\"}\n"
-    "\"bolna mat, python samjha\"/\"how does voice recognition work?\"->{}\n"
-    "\"say I have a list of numbers\"/\"my laptop is close to crashing\"->{}"
+    "\"say leo\"->{\"s\":\"q\",\"q\":\"Leo\",\"only\":true}\n"
+    "\"speak again\"->{\"s\":\"p\",\"only\":true}\n"
+    "\"let's see, you do that again\"->{}"
 )
+_ROUTER_PROMPT = _fw.WORLD_ROUTER_PROMPT
 
 
 def _strip_outer_quotes(text: str) -> str:
@@ -133,17 +124,20 @@ def _collect_ids_and_labels(places: list[Any], anchors: list[Any]) -> tuple[set[
     return pids, aids, labels
 
 
-def _needs_llm_routing(text: str, places: list[Any], anchors: list[Any]) -> bool:
-    """Fast 0 ms cue gate: skip Ollama completely when no command cue or place/anchor appears."""
+def _needs_llm_routing(text: str, places: list[Any], anchors: list[Any], *, worlds_3d: bool = True) -> bool:
+    """Fast 0 ms cue gate: skip Ollama completely when no command cue appears."""
     low = str(text or "").lower()
-    if any(root in low for root in _CUE_ROOTS):
+    roots = _CUE_ROOTS if worlds_3d else _SPEECH_CUE_ROOTS
+    if any(root in low for root in roots):
         return True
+    if not worlds_3d:
+        return False
     pids, aids, labels = _collect_ids_and_labels(places, anchors)
     return any(tok and tok in low for tok in (pids | aids | labels))
 
 
-def _empty_intent(clean_prompt: str, is_voice_turn: bool) -> dict[str, Any]:
-    return {"speak_mode": "speak_reply" if is_voice_turn else "none", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": clean_prompt}
+def _empty_intent(clean_prompt: str, is_voice_turn: bool, *, router_used: bool = False) -> dict[str, Any]:
+    return {"speak_mode": "speak_reply" if is_voice_turn else "none", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": clean_prompt, "router_used": router_used}
 
 
 def _norm_intent(raw: dict[str, Any], user_text: str, place_ids: set[str], anchor_ids: set[str], is_voice_turn: bool) -> dict[str, Any]:
@@ -167,17 +161,47 @@ def _norm_intent(raw: dict[str, Any], user_text: str, place_ids: set[str], ancho
     return {"speak_mode": sm, "say_text": say_text, "camera": cam, "move_place": mp if mp in place_ids else "", "move_anchor": ma if ma in anchor_ids else "", "clean_prompt": cp}
 
 
+_FAST_REPEAT_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|can\s+you\s+|could\s+you\s+)*"
+    r"(?:repeat(?:\s+(?:that|it|your\s+last(?:\s+(?:reply|message|line))?))?(?:\s+please|\s+again)?|"
+    r"say\s+(?:that|it)\s+again|speak\s+(?:it|that)?\s*(?:again|agian|agin)|"
+    r"read\s+(?:it|that)\s+again|what\s+did\s+you(?:\s+just)?\s+say)[.!?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _fast_path_intent(text: str, is_voice_turn: bool, *, worlds_3d: bool = True) -> dict[str, Any] | None:
+    """Resolve unmistakable deterministic intents in <1ms without calling the LLM micro-router."""
+    if _FAST_REPEAT_RE.match(text):
+        return {"speak_mode": "repeat_last", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": "", "router_used": False}
+    if worlds_3d:
+        wh = _fw.match_world_fast_path(text, is_voice_turn)
+        if wh is not None:
+            return wh
+    if _NEGATE_SPEECH_RE.search(text) and (not worlds_3d or not _fw.FAST_CAM_OR_PLACE_WORD_RE.search(text)):
+        return {"speak_mode": "none", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": text, "router_used": False}
+    return None
+
+
 def route_turn_intent(
     ollama: Any, user_text: str, places: list[Any], anchors: list[Any],
     is_voice_turn: bool = False, fallback_fn: Callable[[str], dict[str, Any]] | None = None,
+    *, worlds_3d: bool = True,
 ) -> dict[str, Any]:
-    """Classify turn intent via 0 ms cue gate + sparse think=False JSON (1-10 tokens)."""
+    """Classify turn intent via 0 ms cue gate + <1ms fast-path + sparse think=False JSON (1-10 tokens)."""
     text = _strip_outer_quotes(user_text)
-    if not text or not _needs_llm_routing(text, places, anchors):
-        return _empty_intent(text, is_voice_turn)
-    place_ids, anchor_ids, _labels = _collect_ids_and_labels(places, anchors)
-    ctx_note = f"places:{','.join(sorted(place_ids)) or 'home'} anchors:{','.join(sorted(anchor_ids)) or 'desk'}"
-    msgs = [{"role": "system", "content": _ROUTER_PROMPT + "\n" + ctx_note}, {"role": "user", "content": text}]
+    if not text or not _needs_llm_routing(text, places, anchors, worlds_3d=worlds_3d):
+        return _empty_intent(text, is_voice_turn, router_used=False)
+    fast = _fast_path_intent(text, is_voice_turn, worlds_3d=worlds_3d)
+    if fast is not None:
+        return fast
+    place_ids, anchor_ids, _labels = _collect_ids_and_labels(places, anchors) if worlds_3d else (set(), set(), set())
+    if worlds_3d:
+        ctx_note = f"places:{','.join(sorted(place_ids)) or 'home'} anchors:{','.join(sorted(anchor_ids)) or 'desk'}"
+        sys_p = _ROUTER_PROMPT + "\n" + ctx_note
+    else:
+        sys_p = _SPEECH_ROUTER_PROMPT
+    msgs = [{"role": "system", "content": sys_p}, {"role": "user", "content": text}]
     t0, parsed, fb_reason = time.monotonic(), None, ""
     if ollama is not None and hasattr(ollama, "chat"):
         try:
@@ -213,16 +237,21 @@ def route_turn_intent(
     if _NEGATE_SPEECH_RE.search(text):
         out["speak_mode"] = "none"
         out["say_text"] = ""
-    if out["camera"] != "keep" and _PURE_CAM_RE.match(text):
+    if not worlds_3d:
+        out["camera"] = "keep"
+        out["move_place"] = ""
+        out["move_anchor"] = ""
+    elif out["camera"] != "keep" and _PURE_CAM_RE.match(text):
         out["clean_prompt"] = ""
-    if _CHAIR_DESK_RE.search(text) and not _BED_LOUNGE_RE.search(text):
+    if worlds_3d and _CHAIR_DESK_RE.search(text) and not _BED_LOUNGE_RE.search(text):
         desk_id = next((a for a in ("study_desk", "desk") if a in anchor_ids), "")
         if desk_id:
             out["move_anchor"] = desk_id
-    elif _BED_LOUNGE_RE.search(text) and not _CHAIR_DESK_RE.search(text):
+    elif worlds_3d and _BED_LOUNGE_RE.search(text) and not _CHAIR_DESK_RE.search(text):
         bed_id = next((a for a in ("bed", "lounge_spot") if a in anchor_ids), "")
         if bed_id:
             out["move_anchor"] = bed_id
+    out["router_used"] = True
     ms = int((time.monotonic() - t0) * 1000.0)
     print(f"[INTENT] speak={out['speak_mode']} camera={out['camera']} place={out['move_place'] or '-'} anchor={out['move_anchor'] or '-'} ({ms}ms)", flush=True)
     return out

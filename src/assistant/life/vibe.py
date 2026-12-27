@@ -8,39 +8,27 @@ from typing import Any
 _CARE_PATTERNS = re.compile(
     r"\b(?:tired|exhausted|stressed|stress|frustrated|overwhelmed|sad|upset|anxious|depressed|"
     r"burnt?\s*out|burnout|headache|sick|lonely|hopeless|panic|crying|rough\s+day|bad\s+day|"
-    r"thak\s+gay[ai]|thak\s+chuk[ai]|dimag\s+kharab|mood\s+kharab|pareshan|bura\s+lag|"
-    r"neend\s+aa|himmat\s+nahi|bahut\s+zyada|mann\s+nahi|ro\s+rah[ai]|tensed?|tension)\b",
+    r"drained|tensed?|tension|worn\s+out|low\s+energy)\b",
     re.IGNORECASE,
 )
-_SLEEP_PATTERNS = re.compile(r"\b(?:sleepy|neend|sone\s+ja|good\s*night|gn|so\s+rah[ai])\b", re.IGNORECASE)
+_SLEEP_PATTERNS = re.compile(r"\b(?:sleepy|good\s*night|gn|bedtime|going\s+to\s+sleep|heading\s+to\s+bed)\b", re.IGNORECASE)
 _TECH_PATTERNS = re.compile(
     r"\b(?:code|coding|debug|debugging|traceback|error|exception|bug|syntax|refactor|compile|"
     r"python|pytorch|numpy|pandas|sklearn|sql|sqlite|javascript|html|css|bash|linux|git|docker|"
     r"api|json|regex|algorithm|complexity|neural|backprop\w*|gradient|transformer|llm|rag|dataset|"
     r"explain|how\s+does|how\s+do|how\s+to|why\s+does|why\s+is|difference\s+between|compare|"
-    r"fix\s+this|stack\s*trace|function|class|dict|list|tuple|async|thread|samjha[ow]|farak|"
-    r"kaise\s+kaam|implement|architecture|optimize)\b",
+    r"fix\s+this|stack\s*trace|function|class|dict|list|tuple|async|thread|"
+    r"implement|architecture|optimize)\b",
     re.IGNORECASE,
 )
 _TEASE_PATTERNS = re.compile(
-    r"\b(?:hi|hello|hey|yo|sup|heya|namaste|bored|bore\s+ho|kya\s+kar\s+rah[ai]|"
-    r"kya\s+chal\s+raha|kya\s+haal|roast|challenge|bet\s+you|nice\s+try|tease|joke|funny|"
-    r"haha+|lol+|lmao|hehe+|sun\s+na|miss\s+me|yaad\s+aay[ai]|ooh+|boom|"
-    r"maza|mast|pakka|drama|chup\s+chap|kuch\s+bol|tum\s+bolo|main\s+type|me\s+type|"
-    r"bol\s+ke|sunao|busy\s+th[ai]|baat\s+karo|thodi\s+baat|kya\s+scene|batao|batana|"
-    r"yaar|bhai|chill)\b",
-    re.IGNORECASE,
-)
-_HINGLISH_MARKERS = re.compile(
-    r"\b(?:yaar|bhai|tum|tumhara|tumko|aap|kya|kaise|kyun|kyu|bolo|bol|sunao|suno|thak|"
-    r"karta|karti|karunga|karungi|hai|nahi|ruko|baat|samjha|samjhao|taip|"
-    r"batao|batana|mera|meri|mujhe|toh|lekin|aur|bhi|ab|karo|thi|tha|hoon|hu)\b|[\u0900-\u097F]",
+    r"\b(?:hi|hello|hey|yo|sup|heya|bored|roast|challenge|bet\s+you|nice\s+try|tease|joke|funny|"
+    r"haha+|lol+|lmao|hehe+|miss\s+me|ooh+|boom|chill|vibe|chat)\b",
     re.IGNORECASE,
 )
 _CURIOUS_PATTERNS = re.compile(
     r"\b(?:what\s+do\s+you\s+think|should\s+i|your\s+take|opinion|brainstorm|idea|ideas|"
-    r"suggest|recommend|which\s+is\s+better|kya\s+lagta|kya\s+karun|soch\s+rah[ai]|"
-    r"plan|future|career|movie|book|song|music|dream|wonder|imagine|what\s+if)\b",
+    r"suggest|recommend|which\s+is\s+better|plan|future|career|movie|book|song|music|dream|wonder|imagine|what\s+if)\b",
     re.IGNORECASE,
 )
 
@@ -50,17 +38,17 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "warm_care",
         "prosody_style": "warm_care",
         "reply_guidance": (
-            "User sounds tired or stressed. Be warm and grounded like a real friend — "
-            "ask lightly what got them stuck or suggest a quick break. Zero therapy scripts."
+            "Leo sounds tired or stressed. Write 1-2 short, warm, down-to-earth sentences (max 30 words) "
+            "like a caring close friend — plain everyday speech, zero therapy clichés or poetic fluff."
         ),
     },
     "playful_tease": {
         "vibe": "playful_tease",
-        "expression_hint": "teasing_smirk",
-        "prosody_style": "teasing_smirk",
+        "expression_hint": "soft_smile",
+        "prosody_style": "soft_smile",
         "reply_guidance": (
-            "Playful banter energy: brief reaction, witty take, and a fresh natural hook. "
-            "Avoid repeating earlier openers or closing questions."
+            "Casual chat: 1-2 warm, relaxed, everyday sentences (max 28 words). "
+            "Natural and grounded, no over-poetic phrasing."
         ),
     },
     "focused_sharp": {
@@ -68,7 +56,7 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "curious_tilt",
         "prosody_style": "focused",
         "reply_guidance": (
-            "Technical prompt: crisp, direct, concrete examples. No fluff or forced jokes."
+            "Technical prompt: calm, clear, direct explanation with concrete examples and no fluff."
         ),
     },
     "curious_engaged": {
@@ -76,7 +64,7 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "curious_tilt",
         "prosody_style": "curious_tilt",
         "reply_guidance": (
-            "Open prompt: give a direct real take (no hedging) and a light fresh follow-up."
+            "Open prompt: 1-2 grounded, natural sentences (max 30 words). Give a real, direct take without therapist-speak."
         ),
     },
 }
@@ -123,12 +111,12 @@ def analyze_turn_vibe(
         is_debug = bool(re.search(r"\b(?:debug|traceback|error|exception|bug|fix\s+this)\b", raw, re.IGNORECASE))
         return _build_vibe("focused_sharp", expr_override="thinking" if is_debug else "curious_tilt")
 
-    # 3) Explicit casual banter, greetings, Hinglish chat, or playful challenges.
+    # 3) Explicit casual chat, greetings, or light banter.
     if _TEASE_PATTERNS.search(raw) and len(raw.split()) <= 18:
         is_plain_sleep = bool(_SLEEP_PATTERNS.search(raw)) and time_slot in {"night", "late_night"}
         if is_plain_sleep:
             return _build_vibe("warm_care", expr_override="sleepy")
-        return _build_vibe("playful_tease", expr_override="teasing_smirk")
+        return _build_vibe("playful_tease", expr_override="soft_smile")
 
     # 4) Lightweight mood continuity: short ambiguous follow-up stays warm after a stressed turn.
     if len(raw.split()) <= 5 and not _CURIOUS_PATTERNS.search(raw):
@@ -136,15 +124,15 @@ def analyze_turn_vibe(
         if any(_CARE_PATTERNS.search(p) for p in prev_users):
             return _build_vibe("warm_care")
         if any(_TEASE_PATTERNS.search(p) for p in prev_users[:1]):
-            return _build_vibe("playful_tease", expr_override="teasing_smirk")
+            return _build_vibe("playful_tease", expr_override="soft_smile")
 
     # 5) Open questions, opinions, brainstorming, or default engaged tone.
     if _CURIOUS_PATTERNS.search(raw) or raw.endswith("?"):
         return _build_vibe("curious_engaged", expr_override="curious_tilt")
 
-    # Non-neutral expressive fallback for short/Hinglish casual turns so prosody modulates cleanly.
-    if len(raw.split()) <= 6 or _HINGLISH_MARKERS.search(raw):
-        return _build_vibe("playful_tease", expr_override="happy" if "!" in raw else "teasing_smirk")
+    # Expressive fallback for short casual turns so prosody modulates gently.
+    if len(raw.split()) <= 6:
+        return _build_vibe("playful_tease", expr_override="happy" if "!" in raw else "soft_smile")
     return _build_vibe("curious_engaged", expr_override="curious_tilt")
 
 
@@ -155,15 +143,13 @@ def format_vibe_note(vibe: dict[str, str]) -> str:
 
 _BEAT_SPLIT_RE = re.compile(r"[^.!?\u2014]+[.!?\u2014]*")
 _BEAT_CARE_WORDS = (
-    "koi baat nahi", "chinta mat", "rest", "take a break", "tough", "tired", "thak",
-    "bura", "pareshan", "stress", "upset", "sorry", "arrey", "samajh sakti", "slow down",
+    "rest", "take a break", "tough", "tired", "stress", "upset", "sorry", "slow down", "gentle", "easy",
 )
 _BEAT_TEASE_WORDS = (
-    "haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "wink", "boom",
-    "mast", "pakka", "drama", "funny", "joke", "itna bhi", "itni bhi", "schme", "sach mein",
+    "haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "wink", "boom", "funny", "joke",
 )
 _BEAT_SURP_WORDS = ("whoa", "wow", "no way", "wait what", "amazing", "awesome", "oh!", "seriously")
-_BEAT_HAPPY_WORDS = ("yay", "great", "glad", "love", "happy", "perfect", "done", "shandar", "badhiya", "nice")
+_BEAT_HAPPY_WORDS = ("yay", "great", "glad", "love", "happy", "perfect", "done", "nice", "warm")
 _DEFAULT_BEAT_BLENDS: dict[str, dict[str, Any]] = {
     "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
     "soft_smile": {"blend": {"happy": 0.35, "relaxed": 0.35}, "head_tilt": 0.04},
@@ -191,7 +177,7 @@ def _classify_beat(text: str, user_lower: str, fallback: str) -> str:
         return "warm_care"
     if any(w in low for w in _BEAT_HAPPY_WORDS):
         return "happy"
-    if user_lower and any(w in user_lower for w in ("tired", "thak", "stress", "sad", "upset", "frustrat", "bura")):
+    if user_lower and any(w in user_lower for w in ("tired", "stress", "sad", "upset", "frustrat", "exhaust")):
         return "warm_care"
     return fallback if fallback and fallback != "neutral" else "soft_smile"
 
