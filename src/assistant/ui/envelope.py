@@ -26,8 +26,13 @@ TURN_ENVELOPE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 _EXPR_TOKEN_ALT = "|".join(sorted(VALID_EXPRESSIONS, key=len, reverse=True))
+_SNAKE_EXPR_ALT = "|".join(sorted((e for e in VALID_EXPRESSIONS if "_" in e), key=len, reverse=True))
 _EXPR_TAG_RE = re.compile(
     rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+|(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*)\]\s*",
+    re.IGNORECASE,
+)
+_BARE_EXPR_PREFIX_RE = re.compile(
+    rf"^\s*(?:(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))+|{_SNAKE_EXPR_ALT})(?:\s*[:—\-]\s*|\s+|$)",
     re.IGNORECASE,
 )
 _PARTIAL_EXPR_RE = re.compile(r"\[[a-z_:]{0,28}$", re.IGNORECASE)
@@ -37,12 +42,30 @@ _REPLY_START_RE = re.compile(r'"reply"\s*:\s*"')
 _TOOL_KEY_RE = re.compile(r'"tool"\s*:\s*"')
 _ESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
-def strip_expression_tags(text: str) -> str:
-    """Globally remove any [expr:...] tags from visible text, DB rows, or TTS input."""
+def strip_expression_prefix(text: str) -> str:
+    """Strip leading bracketed [expr] or bare snake_case expression tokens (e.g. sleepy_warm_care)."""
     raw = str(text or "")
-    if "[" not in raw: return raw
-    cleaned = _EXPR_TAG_RE.sub(" ", raw)
-    return cleaned.strip() if raw.lstrip().startswith("[") or raw.rstrip().endswith("]") else cleaned
+    prev = None
+    while raw and raw != prev:
+        prev = raw
+        m_br = _EXPR_TAG_RE.match(raw)
+        if m_br and m_br.start() == 0:
+            raw = raw[m_br.end():]
+            continue
+        m_bare = _BARE_EXPR_PREFIX_RE.match(raw)
+        if m_bare:
+            raw = raw[m_bare.end():]
+    return raw
+
+def strip_expression_tags(text: str) -> str:
+    """Globally remove any [expr:...] tags and leading bare snake_case expression tokens."""
+    raw = str(text or "")
+    had_prefix = bool(_BARE_EXPR_PREFIX_RE.match(raw))
+    if "[" in raw:
+        raw = _EXPR_TAG_RE.sub(" ", raw)
+    if "_" in raw:
+        raw = strip_expression_prefix(raw)
+    return raw.strip() if had_prefix or str(text or "").lstrip().startswith("[") or str(text or "").rstrip().endswith("]") else raw
 
 def default_meta() -> dict[str, Any]:
     return {"expression": "neutral", "camera": "keep", "move_place": "", "move_anchor": "", "speak": False, "repeat_last": False}

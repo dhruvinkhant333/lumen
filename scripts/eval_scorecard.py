@@ -19,6 +19,8 @@ DEFAULT_OUT = REPO_ROOT / "benchmarks" / "scorecard_latest.json"
 BANNED_CLICHES = (
     "how can i help", "what's on your mind", "take a deep breath",
     "got it.", "ready for the next one?", "i don't have hands",
+    "i don't have real hair", "they're virtual and don't exist",
+    "just tell me what needs doing",
     "per your rules", "no emojis allowed", "as an ai",
 )
 
@@ -123,12 +125,13 @@ def _bench_wav_dir(wav_dir: Path, cfg: Any) -> dict[str, Any]:
 
 
 def run_live(runs: int, skip_tts: bool, wav_dir: Path | None, out_path: Path) -> dict[str, Any]:
-    from assistant.cli import build_system_prompt
+    from assistant.cli import build_system_prompt, pick_num_predict
     from assistant.config import load_config
     from assistant.life.vibe import analyze_turn_vibe, format_vibe_note
     from assistant.models.ollama_client import OllamaClient
+    from assistant.ui.envelope import strip_expression_tags
     from assistant.ui.intent_router import route_turn_intent
-    from assistant.ui.server import build_anti_repetition_note, build_prompt_parts, resolve_tts_provider
+    from assistant.ui.server import build_anti_question_note, build_anti_repetition_note, build_prompt_parts, resolve_tts_provider
     from assistant.voice.providers.edge_provider import EdgeTTSProvider
     from assistant.voice.providers import kokoro_provider
 
@@ -152,8 +155,9 @@ def run_live(runs: int, skip_tts: bool, wav_dir: Path | None, out_path: Path) ->
             r_ms = (time.monotonic() - t_r) * 1000.0
             router_ms.append(r_ms)
             vibe = analyze_turn_vibe(case["prompt"], history, time_slot="afternoon")
+            anti_q = build_anti_question_note(history, case["prompt"])
             sp, ds = build_prompt_parts(static_prefix, vibe_part=f"\n\n{format_vibe_note(vibe)}", anti_rep_part=(f"\n\n{n}" if (n := build_anti_repetition_note(history)) else ""))
-            msgs = [{"role": "system", "content": sp + ds}, *history[-6:], {"role": "user", "content": case["prompt"]}]
+            msgs = [{"role": "system", "content": sp + ds}, *history[-6:], *([{"role": "system", "content": anti_q}] if anti_q else []), {"role": "user", "content": case["prompt"]}]
             t0 = time.monotonic(); first_t: float | None = None; toks = 0; chunker = kokoro_provider.SentenceChunker(); s1_txt = ""; llm_s1_ms = -1.0
             def _on_tok(tok_s: str) -> None:
                 nonlocal first_t, toks, s1_txt, llm_s1_ms
@@ -162,9 +166,9 @@ def run_live(runs: int, skip_tts: bool, wav_dir: Path | None, out_path: Path) ->
                 if not s1_txt:
                     popped = chunker.feed(tok_s)
                     if popped: s1_txt = popped[0]; llm_s1_ms = (time.monotonic() - t0) * 1000.0
-            res = cli.chat_stream(msgs, think=False, on_token=_on_tok, repeat_penalty=1.14)
+            res = cli.chat_stream(msgs, think=False, on_token=_on_tok, repeat_penalty=1.14, num_predict=pick_num_predict(case["prompt"], default_predict=cfg.num_predict, think=False))
             dur_ms = (time.monotonic() - t0) * 1000.0
-            reply = (res.content or "").strip() if res.ok else ""
+            reply = strip_expression_tags((res.content or "").strip()) if res.ok else ""
             ttft_ms.append(first_t if first_t is not None else dur_ms)
             llm_ms.append(dur_ms)
             tps.append((toks / (dur_ms / 1000.0)) if dur_ms > 0 and toks else 0.0)

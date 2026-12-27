@@ -318,6 +318,13 @@
               <option value="af_nova">af_nova</option>
             </select>
           </div>
+          <div class="settings-row">
+            <span>STT Model</span>
+            <select id="stt-model-select" class="glass-select" aria-label="STT Model">
+              <option value="small.en">small.en (Accurate ~1.2s)</option>
+              <option value="base.en">base.en (Fast ~0.5s)</option>
+            </select>
+          </div>
           <label class="toggle-row">
             <span>Voice-Synced Text</span>
             <input id="voice-sync-toggle" type="checkbox" checked />
@@ -332,6 +339,7 @@
             <span class="info-k">Model</span><span id="info-model" class="info-v">—</span>
             <span class="info-k">KB</span><span id="info-kb" class="info-v">—</span>
             <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
+            <span class="info-k">STT</span><span id="info-stt" class="info-v">—</span>
           </div>
           <button type="button" id="reindex-btn" class="hud-btn" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
         </div>

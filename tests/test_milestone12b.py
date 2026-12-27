@@ -287,7 +287,7 @@ class Milestone12BTests(unittest.TestCase):
 
         prompt = build_system_prompt(self.cfg)
         self.assertIn("on-screen gestures", prompt.lower())
-        self.assertIn("no hands", prompt.lower())
+        self.assertIn("lack hands or hair", prompt.lower())
         self.assertIn("on-screen gestures", _NEW_ARIA_PERSONA.lower())
         self.assertIn("not animated yet", _NEW_ARIA_PERSONA.lower())
 

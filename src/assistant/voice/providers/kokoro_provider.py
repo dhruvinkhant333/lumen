@@ -318,6 +318,10 @@ class KokoroSentenceStreamer:
         self._ensure_started()
         self._sent_q.put(clean)
 
+    def has_pending(self) -> bool:
+        """Return True if streaming already started or tokens remain buffered in the chunker."""
+        return bool(self._started or self._chunker._buf.strip())
+
     def finish(self) -> None:
         for sent in self._chunker.flush():
             self.feed_sentence(sent)

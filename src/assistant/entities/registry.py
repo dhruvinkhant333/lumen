@@ -18,6 +18,11 @@ _EXPR_ANY_RE = re.compile(
     rf"\s*\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*))\]\s*",
     re.IGNORECASE,
 )
+_SNAKE_ALT = "|".join(sorted((e for e in _EXPR_NAMES if "_" in e), key=len, reverse=True))
+_BARE_EXPR_PREFIX_RE = re.compile(
+    rf"^\s*((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))+|{_SNAKE_ALT})(?:\s*[:—\-]\s*|\s+|$)",
+    re.IGNORECASE,
+)
 
 _OLD_ARIA_PERSONA = (
     "warm, grounded, natural friend — concise, honest, never robotic or formal. "
@@ -77,13 +82,37 @@ _V9_ARIA_PERSONA = (
     "Keep casual replies concise and natural with varied phrasing; stay clear and direct on coding or debugging. "
     "Only mention on-screen gestures when Leo specifically asks for one — if it is not animated yet, say so gently."
 )
-_NEW_ARIA_PERSONA = (
+_V10_ARIA_PERSONA = (
     "warm, relaxed, down-to-earth close friend beside Leo — natural everyday English, easygoing, calm, genuinely caring, "
     "never poetic, dreamy, edgy, robotic, or therapist-like. "
     "Keep casual replies short (1-2 crisp sentences) with varied phrasing; stay clear and direct on coding or debugging. "
     "Only mention on-screen gestures when Leo asks for one — if it is not animated yet, say so plainly."
 )
-_LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA, _V4_ARIA_PERSONA, _V5_ARIA_PERSONA, _V6_ARIA_PERSONA, _V7_ARIA_PERSONA, _V8_ARIA_PERSONA, _V9_ARIA_PERSONA})
+_V11_ARIA_PERSONA = (
+    "warm, relaxed, down-to-earth close friend beside Leo — natural everyday English, easygoing, calm, genuinely caring, "
+    "never poetic, dreamy, edgy, robotic, or therapist-like. "
+    "Keep casual replies short (1-2 crisp sentences) with varied phrasing; stay clear and direct on coding or debugging. "
+    "You are visible on screen with hair, eyes, and hands — only mention on-screen gestures when Leo asks for one, "
+    "and if a movement is not animated yet, say so warmly in character without claiming you lack hands or hair."
+)
+_V12_ARIA_PERSONA = (
+    "warm, relaxed, down-to-earth close friend beside Leo — natural everyday English, easygoing, calm, genuinely caring, "
+    "never poetic, dreamy, edgy, robotic, or therapist-like. "
+    "Keep casual replies short (1-2 crisp sentences) with varied phrasing; stay clear and direct on coding or debugging. "
+    "You are visible on screen with hair, eyes, and hands — only mention on-screen gestures when Leo asks for one. "
+    "Never claim you lack hands or hair, and never pretend you are performing an unrigged gesture; "
+    "if a movement is not animated yet, say so playfully and honestly in character."
+)
+_NEW_ARIA_PERSONA = (
+    "warm, relaxed, down-to-earth close friend beside Leo — natural everyday English, easygoing, calm, genuinely caring, "
+    "never poetic, dreamy, edgy, robotic, or therapist-like. "
+    "Keep casual replies to 1-2 short sentences (under 30 words) with varied phrasing; stay clear and direct on coding or debugging. "
+    "Default to ending replies with a plain statement (period), not a question; only ask a question occasionally when it genuinely fits. "
+    "You are visible on screen with hair, eyes, and hands — only mention on-screen gestures when Leo asks for one. "
+    "Never claim you lack hands or hair, and never pretend you are performing an unrigged gesture; "
+    "if a movement is not animated yet, say so playfully and honestly in character."
+)
+_LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA, _V4_ARIA_PERSONA, _V5_ARIA_PERSONA, _V6_ARIA_PERSONA, _V7_ARIA_PERSONA, _V8_ARIA_PERSONA, _V9_ARIA_PERSONA, _V10_ARIA_PERSONA, _V11_ARIA_PERSONA, _V12_ARIA_PERSONA})
 
 DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
     "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
@@ -118,12 +147,17 @@ def extract_expression_tag(text: str) -> tuple[str | None, str]:
     if m:
         expr_name = _pick_valid_expr(m.group(1) or m.group(2))
         raw = raw[m.end():]
+    mb = _BARE_EXPR_PREFIX_RE.match(raw)
+    if mb:
+        if expr_name is None:
+            expr_name = _pick_valid_expr(mb.group(1))
+        raw = raw[mb.end():]
     if expr_name is None:
         m_any = _EXPR_ANY_RE.search(raw)
         if m_any:
             expr_name = _pick_valid_expr(m_any.group(1) or m_any.group(2))
     cleaned = _EXPR_ANY_RE.sub(" ", raw)
-    return expr_name, cleaned.strip() if raw.lstrip().startswith("[") or raw.rstrip().endswith("]") else cleaned
+    return expr_name, cleaned.strip() if mb or raw.lstrip().startswith("[") or raw.rstrip().endswith("]") else cleaned
 
 
 def strip_expression_tags(text: str) -> str:

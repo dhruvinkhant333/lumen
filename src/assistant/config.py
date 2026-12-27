@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_STT_PROMPT = "Aria, Leo, Python, AI, Data Science, neural network, gradient descent, SQLite, Fedora, Ollama"
+DEFAULT_STT_PROMPT = "Aria, Leo, STT, TTS, Kokoro, Ollama, Whisper, Python, VRM, Linux, Fedora."
 DEFAULT_DESKTOP_APPS: dict[str, list[str]] = {
     "vscode": ["code"],
     "browser": ["brave-browser", "google-chrome", "chromium", "firefox"],
@@ -319,7 +319,7 @@ class Config:
             elif (local_turbo / "model.bin").is_file():
                 resolved = str(local_turbo)
             else:
-                resolved = "base.en"
+                resolved = "small.en"
             object.__setattr__(self, "whisper_model", resolved)
         if not self.knowledge_roots:
             raw_roots = os.environ.get("COMPANION_KNOWLEDGE_ROOTS", "").strip()

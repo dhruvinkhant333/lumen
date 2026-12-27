@@ -216,12 +216,14 @@ class OllamaClient:
         format: dict[str, Any] | str | None = None,
         response_format: dict[str, Any] | str | None = None,
         repeat_penalty: float | None = None,
+        num_predict: int | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
         fmt = format if format is not None else response_format
         payload = self._build_payload(
-            messages, m, stream=True, think=think, response_format=fmt, repeat_penalty=repeat_penalty
+            messages, m, stream=True, think=think, response_format=fmt,
+            repeat_penalty=repeat_penalty, num_predict=num_predict,
         )
         return self._execute(
             payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)

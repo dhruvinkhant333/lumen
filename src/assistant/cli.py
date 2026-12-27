@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from typing import Any, Callable
 
@@ -30,18 +31,19 @@ def build_system_prompt(cfg: Config | None = None, *, lang: str | None = None) -
     return (
         f"You are {name}, a local-first AI companion talking with {user_name}.\n"
         f"Tone: {tone}.\n"
-        "- Natural, warm English only. Casual replies: 1-2 short sentences (<35 words), varied wording; expand only when explaining or debugging.\n"
+        "- Natural, warm English only. Casual replies: 1-2 short sentences (under 30 words); expand only when explaining or debugging.\n"
+        "- Default to ending with a plain statement (period), not a question; ask only when it genuinely fits.\n"
         "- Never act like a butler or therapist. Avoid \"what's on your mind\", \"how can I help\", \"how are you feeling right now\", \"take a deep breath\".\n"
-        "- Mention on-screen gestures only if asked for one; if unbuilt, say so lightly (never claim you have no hands).\n"
+        "- Visible on screen with hair, eyes, and hands. Mention on-screen gestures only if asked; never claim you lack hands or hair, and never pretend to perform an unrigged movement — note it isn't animated yet.\n"
         "- Optional leading tag: [expr:neutral|soft_smile|happy|teasing_smirk|curious_tilt|thinking|surprised|sleepy|warm_care] (never mention it).\n"
-        "- Stay accurate to user-stated facts, dates, and names.\n"
-        "Tools (strict raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
+        "- Stay accurate to stated facts, dates, and names.\n"
+        "Tools (raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
         "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, "
         "recall_memory {query, limit}, save_memory {category, content}, delete_memory {id}, "
         "index_knowledge {path}, search_knowledge {query, limit}, open_app {app}, open_url {url}, "
         "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}.\n"
-        "Emit tool JSON for apps, URLs, reminders, or moves. With [Project Knowledge], cite those file:line excerpts only. "
-        "Otherwise reply warmly in plain text."
+        "Use tool JSON for apps, URLs, reminders, or moves. With [Project Knowledge], cite those file:line excerpts only. "
+        "Otherwise reply plainly."
     )
 
 
@@ -78,35 +80,56 @@ HELP_TEXT = (
 )
 
 _SIMPLE_CMDS = {"/status": ("system_status", None), "/git": ("git_status", None), "/find": ("find_files", "query"), "/pack": ("build_context_pack", "goal"), "/recall": ("recall_memory", "query"), "/kb": ("search_knowledge", "query")}
-_THINK_CUES = ("debug", "traceback", "why does", "why is", "architecture", "algorithm", "prove", "step by step", "complexity", "tradeoff", "trade-off", "compare")
+_THINK_CUES = ("debug", "traceback", "why does", "why is", "explain how", "architecture", "algorithm", "prove", "step by step", "complexity", "tradeoff", "trade-off", "compare", "write code", "calculate")
 
-_DEEP_THINK_CUES = ("debug", "traceback", "architecture", "algorithm", "prove", "step by step", "complexity", "tradeoff", "trade-off", "compare")
+_DEEP_THINK_CUES = ("debug", "traceback", "architecture", "algorithm", "prove", "step by step", "complexity", "tradeoff", "trade-off", "compare", "write code", "calculate")
+_EXPLICIT_THINK_RE = re.compile(
+    r"\b(?:debug|traceback|stack\s*trace|architecture|algorithm|prove|step[\s-]+by[\s-]+step|"
+    r"complexity|tradeoff|trade-off|compare|write\s+code|calculate|error\s+in|fix\s+this\s+bug)\b",
+    re.IGNORECASE,
+)
+_EXPLAIN_HOW_RE = re.compile(r"\bexplain\s+how\b", re.IGNORECASE)
+_LONG_THINK_RE = re.compile(r"\b(?:why\s+does|why\s+is)\b", re.IGNORECASE)
+_DETAIL_REQUEST_RE = re.compile(
+    r"\b(?:explain|how\s+to|how\s+does|how\s+do|code|write|list|compare|why|story|steps|"
+    r"step[\s-]+by[\s-]+step|debug|traceback|implement|example|difference|tutorial|summarize|detail|detailed)\b",
+    re.IGNORECASE,
+)
+CASUAL_NUM_PREDICT = 120
+
+
+def pick_num_predict(prompt: str, *, default_predict: int = 512, think: bool = False) -> int | None:
+    """Cap casual conversational turns to ~140 tokens while keeping full budget for detailed/code prompts."""
+    if think:
+        return None
+    text = str(prompt or "").strip()
+    if not text or len(text.split()) >= 28 or _DETAIL_REQUEST_RE.search(text):
+        return None
+    return min(max(32, int(default_predict)), CASUAL_NUM_PREDICT)
 
 def should_think(prompt: str, mode: str = "auto") -> bool:
-    """Return True when Ollama thinking mode should be enabled for this prompt."""
+    """Return True when Ollama thinking mode should be enabled for explicit reasoning/coding/math/debug prompts."""
     m = mode.strip().lower()
     if m == "on":
         return True
     if m == "off":
         return False
-    low = prompt.lower()
-    if len(prompt) > 160 or any(cue in low for cue in _DEEP_THINK_CUES):
+    text = str(prompt or "")
+    if len(text) > 160 or _EXPLICIT_THINK_RE.search(text) or _EXPLAIN_HOW_RE.search(text):
         return True
-    if len(prompt.split()) <= 12:
+    if len(text.split()) <= 12:
         return False
-    return any(cue in low for cue in _THINK_CUES)
+    return bool(_LONG_THINK_RE.search(text))
 
 
 def should_think_voice(prompt: str, mode: str = "auto") -> bool:
-    """Fast voice think gate: on 'auto', stay think=False unless deep coding/math/debug."""
+    """Fast voice think gate: on 'auto', stay think=False unless explicit deep coding/math/debug."""
     m = mode.strip().lower()
     if m == "on":
         return True
     if m == "off":
         return False
-    low = prompt.lower()
-    deep_voice_cues = ("debug", "traceback", "algorithm", "prove", "step by step", "derive", "complexity", "architecture", "tradeoff", "trade-off")
-    return any(cue in low for cue in deep_voice_cues)
+    return bool(_EXPLICIT_THINK_RE.search(str(prompt or "")))
 
 def default_confirm(preview: str) -> bool:
     """Prompt the user to approve a write action."""
@@ -329,7 +352,16 @@ def _handle_chat(
         state = "json" if stripped.startswith("{") else "stream"
         if state == "stream": print(combined, end="", flush=True); buf.clear()
     on_thinking = (lambda: print("[Thinking...]", flush=True)) if think else None
-    res: OllamaResult = client.chat_stream(messages, think=think, on_token=on_token, on_thinking=on_thinking)
+    max_toks = pick_num_predict(text, default_predict=(cfg.num_predict if cfg else 512), think=think)
+    stream_kw: dict[str, Any] = {}
+    if max_toks is not None:
+        import inspect
+        try:
+            if "num_predict" in inspect.signature(client.chat_stream).parameters:
+                stream_kw["num_predict"] = max_toks
+        except (TypeError, ValueError):
+            pass
+    res: OllamaResult = client.chat_stream(messages, think=think, on_token=on_token, on_thinking=on_thinking, **stream_kw)
     if think and res.ok and not res.content.strip():
         print("[Thinking budget hit — retrying direct answer]", flush=True)
         state = "pending"; buf.clear()

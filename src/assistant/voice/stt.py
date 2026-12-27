@@ -10,6 +10,13 @@ from pathlib import Path
 from typing import Any
 
 _ALLOWED_LANGUAGES = {"en"}
+ALLOWED_STT_MODELS = ("small.en", "base.en")
+DEFAULT_STT_PROMPT = "Aria, Leo, STT, TTS, Kokoro, Ollama, Whisper, Python, VRM, Linux, Fedora."
+DEFAULT_VAD_PARAMS: dict[str, int | float] = {
+    "threshold": 0.35,
+    "min_silence_duration_ms": 300,
+    "speech_pad_ms": 250,
+}
 _MODEL_CACHE: dict[str, Any] = {}
 
 
@@ -48,11 +55,11 @@ def _load_model(model_size: str) -> Any:
     return model
 
 
-def prewarm_async(model_size: str = "base.en") -> bool:
+def prewarm_async(model_size: str = "small.en") -> bool:
     """Pre-load the Whisper CPU int8 model once in a daemon thread (0ms Turn-1 load overhead)."""
     if not is_stt_available():
         return False
-    target = str(model_size or "base.en").strip() or "base.en"
+    target = str(model_size or "small.en").strip() or "small.en"
 
     def _warm() -> None:
         try:
@@ -67,10 +74,10 @@ def prewarm_async(model_size: str = "base.en") -> bool:
 
 def transcribe_wav(
     wav_path: str | Path,
-    model_size: str = "base.en",
+    model_size: str = "small.en",
     language: str | None = "en",
     beam_size: int = 1,
-    initial_prompt: str | None = None,
+    initial_prompt: str | None = DEFAULT_STT_PROMPT,
     condition_on_previous_text: bool = False,
     repetition_penalty: float = 1.15,
     no_repeat_ngram_size: int = 2,
@@ -92,6 +99,7 @@ def transcribe_wav(
         "beam_size": beam_size,
     }
     opt_kwargs: dict[str, Any] = {
+        "vad_parameters": dict(DEFAULT_VAD_PARAMS),
         "condition_on_previous_text": condition_on_previous_text,
         "repetition_penalty": repetition_penalty,
         "no_repeat_ngram_size": no_repeat_ngram_size,

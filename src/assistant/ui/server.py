@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 from assistant.actions.desktop import ReminderScheduler
-from assistant.cli import _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think, should_think_voice
+from assistant.cli import _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, pick_num_predict, should_think, should_think_voice
 from assistant.config import Config, load_config
 from assistant.knowledge.index import should_query_knowledge
 from assistant.life.engine import LifeEngine, resolve_anchor_alias
@@ -793,6 +793,7 @@ def _stream_buffered_impl(
     on_expr: Callable[[str], None] | None = None,
     defer_emit: bool = False,
     repeat_penalty: float | None = 1.14,
+    num_predict: int | None = None,
 ) -> tuple[Any, str]:
     import inspect
     from assistant.entities.registry import extract_expression_tag
@@ -817,9 +818,11 @@ def _stream_buffered_impl(
             state = "json"
         elif s in {"`", "``"}:
             return
-        elif s.startswith("["):
-            # Buffer leading [expr:<name>] or bare [<expr>] tag cleanly (up to 28 chars until ]) before streaming.
-            if "]" not in s and len(s) < 28:
+        elif s.startswith("[") or (not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in ("sleepy_", "soft_smile", "warm_care", "curious_tilt", "teasing_smirk", "happy_", "neutral_", "thinking_", "surprised_")))):
+            # Buffer leading [expr:<name>], [<expr>], or bare snake_case expression prefix before streaming.
+            if s.startswith("[") and "]" not in s and len(s) < 28:
+                return
+            if (not s.startswith("[")) and not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in ("sleepy_", "soft_smile", "warm_care", "curious_tilt", "teasing_smirk", "happy_", "neutral_", "thinking_", "surprised_"))):
                 return
             expr_name, rest = extract_expression_tag(c)
             if expr_name and not expr_sent:
@@ -836,13 +839,14 @@ def _stream_buffered_impl(
             _emit_clean(c)
     on_think = (lambda: emit("thinking", {"active": True})) if think else None
     opt_kw: dict[str, Any] = {}
-    if repeat_penalty is not None:
-        try:
-            params = inspect.signature(client.chat_stream).parameters
-            if "repeat_penalty" in params:
-                opt_kw["repeat_penalty"] = repeat_penalty
-        except (TypeError, ValueError):
-            pass
+    try:
+        params = inspect.signature(client.chat_stream).parameters
+        if repeat_penalty is not None and "repeat_penalty" in params:
+            opt_kw["repeat_penalty"] = repeat_penalty
+        if num_predict is not None and "num_predict" in params:
+            opt_kw["num_predict"] = int(num_predict)
+    except (TypeError, ValueError):
+        pass
     res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think, **opt_kw)
     if think and res.ok and not res.content.strip():
         emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf = "pending", []
@@ -1505,6 +1509,7 @@ class UIBridge:
 
     def get_settings(self) -> dict[str, Any]:
         from assistant.voice.providers.kokoro_provider import KOKORO_VOICES, is_available as kokoro_available, speed_for_expression
+        from assistant.voice.stt import ALLOWED_STT_MODELS
         snap = self.life.snapshot()
         eff_prov = resolve_tts_provider(self.cfg, "en")
         if eff_prov == "kokoro":
@@ -1529,6 +1534,10 @@ class UIBridge:
                 "kokoro_available": kokoro_available(self.cfg),
                 "thinking_fillers": bool(self.thinking_fillers),
             },
+            "stt": {
+                "model": self.cfg.whisper_model,
+                "models": list(ALLOWED_STT_MODELS),
+            },
             "life": {
                 "mode": snap["mode"],
                 "place": snap["place_id"],
@@ -1542,6 +1551,7 @@ class UIBridge:
                 "persona_name": self.cfg.persona_name,
                 "kb_count": self.kb_count(),
                 "voice_rate": active_rate,
+                "stt_model": self.cfg.whisper_model,
             },
         }
 
@@ -1562,6 +1572,8 @@ class UIBridge:
         new_fillers = self.thinking_fillers
         new_provider = self.cfg.voice_provider
         new_kokoro_voice = self.cfg.voice_kokoro_voice
+        prev_stt_model = self.cfg.whisper_model
+        new_stt_model = prev_stt_model
         if isinstance(body.get("ui"), dict) and "stage_mode" in body["ui"]:
             cand_stage = str(body["ui"].get("stage_mode") or "").strip().lower()
             if cand_stage not in {"portrait", "world"}:
@@ -1589,6 +1601,13 @@ class UIBridge:
                     return 400, {"ok": False, "error": f"voice.kokoro_voice must be one of {list(KOKORO_VOICES)}."}
                 new_kokoro_voice = cand_kv
                 existing.setdefault("voice", {})["kokoro_voice"] = new_kokoro_voice
+        if isinstance(body.get("stt"), dict) and isinstance(body["stt"].get("model"), str) and body["stt"]["model"].strip():
+            from assistant.voice.stt import ALLOWED_STT_MODELS
+            cand_stt = body["stt"]["model"].strip()
+            if cand_stt not in ALLOWED_STT_MODELS:
+                return 400, {"ok": False, "error": f"stt.model must be one of {list(ALLOWED_STT_MODELS)}."}
+            new_stt_model = cand_stt
+            existing.setdefault("stt", {})["model"] = new_stt_model
         if isinstance(body.get("life"), dict):
             lf = body["life"]
             if isinstance(lf.get("folders_only"), bool):
@@ -1616,10 +1635,12 @@ class UIBridge:
             return 500, {"ok": False, "error": f"Could not save settings: {exc}"}
         prev_fillers = self.thinking_fillers
         self.thinking_fillers = new_fillers
-        self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
+        self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, whisper_model=new_stt_model, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
         self.life.cfg = self.cfg
         if (not prev_fillers) and new_fillers:
             self.warm_fillers()
+        if new_stt_model != prev_stt_model:
+            self.prewarm_stt()
         if new_mode == "auto":
             self.life.set_place("auto")
         else:
@@ -1709,11 +1730,12 @@ class UIBridge:
         on_expr: Callable[[str], None] | None = None,
         defer_emit: bool = False,
         repeat_penalty: float | None = 1.14,
+        num_predict: int | None = None,
     ) -> tuple[Any, str]:
         return _stream_buffered_impl(
             client, msgs, think, emit,
             on_stream_tok=on_stream_tok, on_expr=on_expr, defer_emit=defer_emit,
-            repeat_penalty=repeat_penalty,
+            repeat_penalty=repeat_penalty, num_predict=num_predict,
         )
 
     def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
@@ -2226,10 +2248,12 @@ class UIBridge:
                 if c_ttft_ms < 0: c_ttft_ms = (time.monotonic() - t_lc) * 1000.0
                 if pipe_streamer is not None:
                     pipe_streamer.feed(_clean_assistant_reply(chunk) if "\n" in chunk else _REPLY_EMOJI_RE.sub("", chunk))
+            chat_think = should_think(effective_msg, mode) and active_ent["kind"] != "pet"
+            chat_num_predict = pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
             res, state = self._stream_buffered(
-                client, msgs, should_think(effective_msg, mode) and active_ent["kind"] != "pet", emit,
+                client, msgs, chat_think, emit,
                 on_stream_tok=(_on_pipe_tok if use_kokoro_pipe else None),
-                on_expr=_on_expr, defer_emit=want_speak,
+                on_expr=_on_expr, defer_emit=want_speak, num_predict=chat_num_predict,
             )
             c_llm_ms = (time.monotonic() - t_lc) * 1000.0
             if not res.ok:
@@ -2269,7 +2293,7 @@ class UIBridge:
                 if want_speak and reply:
                     if pipe_streamer is not None:
                         try:
-                            if not pipe_streamer._started:
+                            if not pipe_streamer.has_pending():
                                 pipe_streamer.feed_sentence(reply)
                             pipe_streamer.finish()
                             out_p = pipe_streamer.wait()
@@ -2367,9 +2391,9 @@ class UIBridge:
 
     def _build_stt_vocab_prompt(self, active_lang: str = "en") -> str:
         core = [
-            "Aria", "Leo", "neural network", "backpropagation", "gradient descent",
-            "Python", "PyTorch", "NumPy", "SQLite", "Fedora", "Konsole", "Dolphin",
-            "VS Code", "Ollama",
+            "Aria", "Leo", "STT", "TTS", "Kokoro", "Ollama", "Whisper",
+            "Python", "VRM", "Linux", "Fedora", "SQLite", "PyTorch", "NumPy",
+            "neural network", "backpropagation", "gradient descent", "VS Code", "Konsole", "Dolphin",
         ]
         try:
             places = [str(p.get("label") or "").strip() for p in self.life.list_places() if p.get("label")]
@@ -2748,11 +2772,13 @@ class UIBridge:
                     elif live_speaker is not None:
                         live_speaker.feed(chunk)
                 try:
+                    voice_num_predict = pick_num_predict(effective_v, default_predict=self.cfg.num_predict, think=voice_think)
                     res, state = self._stream_buffered(
                         client, msgs, voice_think, _safe_emit,
                         on_stream_tok=(_on_v_tok if (v_pipe is not None or live_speaker is not None) else None),
                         on_expr=_on_expr_v,
                         defer_emit=is_edge_batch and (live_speaker is None),
+                        num_predict=voice_num_predict,
                     )
                 finally:
                     v_llm_ms = (time.monotonic() - t_lv) * 1000.0
@@ -2790,7 +2816,7 @@ class UIBridge:
                         _emit_audio_start({"duration_ms": dur, "cues": build_proportional_cues(reply, dur)})
                     elif v_pipe is not None:
                         try:
-                            if not v_pipe._started:
+                            if not v_pipe.has_pending():
                                 v_pipe.feed_sentence(reply)
                             v_pipe.finish()
                             out_vp = v_pipe.wait()

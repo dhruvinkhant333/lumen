@@ -170,7 +170,7 @@ class Milestone12DTests(unittest.TestCase):
             v = analyze_turn_vibe(prompt, [], "night")
             self.assertRegex(v["reply_guidance"].lower(), r"max\s+(?:2[0-9]|3[0-5])\s+words", f"{cid} guidance missing crisp word cap: {v}")
         sys_prompt = build_system_prompt(self.cfg)
-        self.assertIn("<35 words", sys_prompt.lower())
+        self.assertIn("under 30 words", sys_prompt.lower())
 
     def test_emoji_sanitization_english_lock_datetime_grounding_and_select_css(self) -> None:
         from datetime import datetime

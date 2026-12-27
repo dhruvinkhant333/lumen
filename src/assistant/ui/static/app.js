@@ -197,7 +197,7 @@ function renderFormattedText(target, rawText) {
       pre.appendChild(code);
       target.appendChild(pre);
     } else {
-      const tokens = part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+      const tokens = part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*[^*\s]\*|\*[^*\s]\*)/g);
       for (const tok of tokens) {
         if (!tok) continue;
         if (tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2) {
@@ -208,6 +208,10 @@ function renderFormattedText(target, rawText) {
           const b = document.createElement("strong");
           b.textContent = tok.slice(2, -2);
           target.appendChild(b);
+        } else if (tok.startsWith("*") && tok.endsWith("*") && !tok.startsWith("**") && tok.length >= 3) {
+          const em = document.createElement("em");
+          em.textContent = tok.slice(1, -1);
+          target.appendChild(em);
         } else {
           target.appendChild(document.createTextNode(tok));
         }
@@ -914,7 +918,7 @@ async function sendChat(message) {
       } else if (ev === "audio_segment") {
         if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
         const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
-        if (segTxt) {
+        if (segTxt && data.index !== 0) {
           streamedText = joinSegmentText(streamedText, segTxt);
           if (activeRevealCancel) activeRevealCancel();
           renderFormattedText(assistant.body, streamedText);
@@ -1146,7 +1150,7 @@ async function stopVoiceStream() {
       else if (ev === "audio_segment") {
         if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
         const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
-        if (segTxt && assistant) {
+        if (segTxt && data.index !== 0 && assistant) {
           streamedText = joinSegmentText(streamedText, segTxt);
           if (activeRevealCancel) activeRevealCancel();
           renderFormattedText(assistant.body, streamedText);

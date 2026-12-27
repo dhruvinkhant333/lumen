@@ -38,7 +38,7 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "warm_care",
         "prosody_style": "warm_care",
         "reply_guidance": (
-            "Leo sounds tired or stressed. Write 1-2 short, warm, down-to-earth sentences (max 30 words) "
+            "Leo sounds tired or stressed. Write 1-2 short sentences (max 30 words), warm and down-to-earth "
             "like a caring close friend — plain everyday speech, zero therapy clichés or poetic fluff."
         ),
     },
@@ -47,8 +47,7 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "soft_smile",
         "prosody_style": "soft_smile",
         "reply_guidance": (
-            "Casual chat: 1-2 warm, relaxed, everyday sentences (max 28 words). "
-            "Natural and grounded, no over-poetic phrasing."
+            "Casual chat: 1-2 short sentences (max 28 words), warm, relaxed, and grounded. No over-poetic phrasing."
         ),
     },
     "focused_sharp": {
@@ -64,7 +63,7 @@ VIBE_SPECS: dict[str, dict[str, str]] = {
         "expression_hint": "curious_tilt",
         "prosody_style": "curious_tilt",
         "reply_guidance": (
-            "Open prompt: 1-2 grounded, natural sentences (max 30 words). Give a real, direct take without therapist-speak."
+            "Open prompt: 1-2 short sentences (max 30 words), grounded and natural. Give a real, direct take without therapist-speak."
         ),
     },
 }

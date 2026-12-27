@@ -72,10 +72,12 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const thinkingFillersToggle = document.getElementById("thinking-fillers-toggle");
   const voiceProviderSelect = document.getElementById("voice-provider-select");
   const kokoroVoiceSelect = document.getElementById("kokoro-voice-select");
+  const sttModelSelect = document.getElementById("stt-model-select");
 
   const infoModel = document.getElementById("info-model");
   const infoKb = document.getElementById("info-kb");
   const infoVoice = document.getElementById("info-voice");
+  const infoStt = document.getElementById("info-stt");
   const infoPersona = document.getElementById("info-persona");
 
   let lastWorld = null;
@@ -491,6 +493,12 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (kokoroVoiceSelect && data.voice?.kokoro_voice) {
         kokoroVoiceSelect.value = data.voice.kokoro_voice;
       }
+      if (sttModelSelect && data.stt?.model) {
+        sttModelSelect.value = data.stt.model;
+      }
+      if (infoStt) {
+        infoStt.textContent = data.info?.stt_model || data.stt?.model || "—";
+      }
       if (data.features && typeof data.features.worlds_3d === "boolean") {
         setWorldsEnabled(data.features.worlds_3d);
       }
@@ -597,6 +605,15 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
         const res = await fetch("/api/settings", {
           method: "POST", headers: headers(),
           body: JSON.stringify({ voice: { kokoro_voice: kokoroVoiceSelect.value } }),
+        });
+        if (res.ok) loadAssistantSettings();
+      } catch (_e) {}
+    });
+    if (sttModelSelect) sttModelSelect.addEventListener("change", async () => {
+      try {
+        const res = await fetch("/api/settings", {
+          method: "POST", headers: headers(),
+          body: JSON.stringify({ stt: { model: sttModelSelect.value } }),
         });
         if (res.ok) loadAssistantSettings();
       } catch (_e) {}

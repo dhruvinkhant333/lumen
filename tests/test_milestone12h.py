@@ -25,14 +25,14 @@ from assistant.voice import stt  # noqa: E402
 class Milestone12HTests(unittest.TestCase):
     def test_stt_defaults_base_en_beam1_and_prewarm_async(self) -> None:
         raw = json.loads((REPO_ROOT / "companion.json").read_text(encoding="utf-8"))
-        self.assertEqual(raw["stt"]["model"], "base.en")
+        self.assertEqual(raw["stt"]["model"], "small.en")
         self.assertEqual(raw["stt"]["beam_size"], 1)
         self.assertIs(raw["features"]["life_routines"], False)
         self.assertIs(raw["features"]["auto_lessons"], False)
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Config(workspace_root=Path(tmp))
-            self.assertEqual(cfg.whisper_model, "base.en")
+            self.assertEqual(cfg.whisper_model, "small.en")
             self.assertEqual(cfg.whisper_beam_size, 1)
             self.assertFalse(cfg.feature_life_routines)
             self.assertFalse(cfg.feature_auto_lessons)
