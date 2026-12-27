@@ -369,6 +369,22 @@ def _cfg_with(cfg: Config, **overrides: Any) -> Config:
     return clone
 
 
+def build_prompt_parts(
+    static_prefix: str,
+    *,
+    mem_blk: str = "",
+    learn_part: str = "",
+    life_part: str = "",
+    vibe_part: str = "",
+    style_part: str = "",
+    anti_rep_part: str = "",
+) -> tuple[str, str]:
+    """Split system prompt cleanly into byte-stable Static Prefix FIRST and Dynamic Suffix LAST (KV cache friendly)."""
+    prefix = str(static_prefix or "").rstrip()
+    suffix = "".join(p for p in (mem_blk, learn_part, life_part, vibe_part, style_part, anti_rep_part) if p)
+    return prefix, suffix
+
+
 def _entity_system_prompt(cfg: Config, entity: dict[str, Any]) -> str:
     """Build a persona-safe system prompt tailored to the active entity."""
     if entity["id"] == "aria":
@@ -930,22 +946,47 @@ class UIBridge:
 
     def save_style_feedback(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         action = str(body.get("action") or "upvote").strip().lower()
-        if action not in {"upvote", "edit"}:
-            return 400, {"ok": False, "error": "action must be 'upvote' or 'edit'."}
+        if action not in {"upvote", "downvote", "edit"}:
+            return 400, {"ok": False, "error": "action must be 'upvote', 'downvote', or 'edit'."}
         user_text = str(body.get("user_text") or "").strip()
-        assistant_reply = str(body.get("assistant_reply") or "").strip()
+        original_reply = str(body.get("assistant_reply") or "").strip()
         edited_reply = str(body.get("edited_reply") or "").strip()
-        final_reply = edited_reply if (action == "edit" and edited_reply) else assistant_reply
+        if action == "edit":
+            if not edited_reply:
+                return 400, {"ok": False, "error": "edited_reply is required for edit action."}
+            final_reply = edited_reply
+            rejected_reply = original_reply if original_reply != edited_reply else ""
+        elif action == "downvote":
+            final_reply = original_reply
+            rejected_reply = original_reply
+        else:
+            final_reply = original_reply
+            rejected_reply = ""
         if not user_text or not final_reply:
             return 400, {"ok": False, "error": "user_text and reply are required."}
         ent_id = str(body.get("entity_id") or self.active_entity()["id"]).strip().lower() or "aria"
         raw_lang = str(body.get("lang") or "").strip().lower()
-        lang = raw_lang if raw_lang in {"en", "hinglish"} else resolve_reply_language(user_text, "auto")
+        lang = raw_lang if raw_lang in {"en", "hinglish"} else resolve_reply_language(user_text, "en")
         vibe = str(body.get("vibe") or "").strip().lower()
+        category = str(body.get("category") or "").strip().lower() or None
+        split = str(body.get("split") or "train").strip().lower()
         memory = MemoryStore(self.cfg.memory_db_path)
         try:
-            row = memory.add_style_exemplar(ent_id, user_text, final_reply, lang=lang, vibe=vibe, source=action)
+            row = memory.add_style_exemplar(
+                ent_id,
+                user_text,
+                final_reply,
+                lang=lang,
+                vibe=vibe,
+                source=action,
+                rejected_reply=rejected_reply,
+                rating=action,
+                category=category,
+                split=split,
+            )
             return 200, {"ok": True, "exemplar": row}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
         finally:
             memory.close()
 
@@ -1975,7 +2016,12 @@ class UIBridge:
             anti_rep_part = f"\n\n{anti_rep}" if anti_rep else ""
             if want_speak:
                 emit("voice_pending", {"voiced": True, "lang": active_lang, "vibe": vibe_name})
-            msgs = [{"role": "system", "content": _entity_system_prompt(self.cfg, active_ent) + mem_blk + learn_part + life_part + vibe_part + style_part + anti_rep_part}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+            static_sys, dynamic_sys = build_prompt_parts(
+                _entity_system_prompt(self.cfg, active_ent),
+                mem_blk=mem_blk, learn_part=learn_part, life_part=life_part,
+                vibe_part=vibe_part, style_part=style_part, anti_rep_part=anti_rep_part,
+            )
+            msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
             expr_emitted = False
             turn_expr = vibe["expression_hint"]
             def _on_expr(name: str) -> None:
@@ -2395,7 +2441,12 @@ class UIBridge:
                 anti_rep_part_v = f"\n\n{anti_rep_v}" if anti_rep_v else ""
                 voice_turn_expr = vibe_v["expression_hint"]
                 voice_think = should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet"
-                msgs = [{"role": "system", "content": _entity_system_prompt(self.cfg, active_ent) + "\n\n" + _VOICE_REPLY_HINT + learn_part + life_part + vibe_part_v + style_part_v + anti_rep_part_v}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_v}{_lang_inline_tag(active_lang)}"}]
+                static_sys_v, dynamic_sys_v = build_prompt_parts(
+                    _entity_system_prompt(self.cfg, active_ent) + "\n\n" + _VOICE_REPLY_HINT,
+                    learn_part=learn_part, life_part=life_part,
+                    vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
+                )
+                msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{effective_v}{_lang_inline_tag(active_lang)}"}]
                 if not skip_tts and not is_edge_batch:
                     live_speaker = _LiveSpeaker(
                         self, use_prep, lang=active_lang, voice_cfg=voice_cfg,

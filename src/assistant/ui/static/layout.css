@@ -511,24 +511,37 @@ button, input, textarea, select {
 .bubble-body pre { margin: 6px 0; padding: 8px 10px; border-radius: 9px; background: rgba(0, 0, 0, 0.38); overflow-x: auto; font-size: 11.5px; }
 .bubble-body pre code { padding: 0; background: transparent; }
 
-/* Minimal hover-only style-learning feedback controls (hidden in Clean View) */
-.bubble-feedback {
-  display: flex; align-items: center; gap: 6px; margin-top: 4px;
+/* Minimal monochrome SVG action bar (revealed on hover/active/editing, hidden in Clean View) */
+.msg-actions {
+  display: flex; align-items: center; gap: 2px; margin-top: 5px;
   opacity: 0; pointer-events: none; transition: opacity 140ms ease;
-  font-size: 11px; color: var(--muted);
+  font-size: 11px; color: rgba(255, 255, 255, 0.58);
 }
-.bubble.assistant:hover .bubble-feedback,
-.bubble.assistant:focus-within .bubble-feedback,
-.bubble-feedback.has-status,
-.bubble-feedback.editing { opacity: 1; pointer-events: auto; }
-.app-shell.clean-view .bubble-feedback { display: none; }
+.bubble.assistant:hover .msg-actions,
+.bubble.assistant:focus-within .msg-actions,
+.msg-actions.has-status,
+.msg-actions.has-active,
+.msg-actions.editing { opacity: 1; pointer-events: auto; }
+.app-shell.clean-view .msg-actions { display: none; }
+.msg-action-btn {
+  appearance: none; border: 1px solid transparent; background: transparent;
+  color: rgba(255, 255, 255, 0.58); border-radius: 7px; padding: 3px 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+.msg-action-btn:hover {
+  color: rgba(255, 255, 255, 0.95); background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.msg-action-btn.is-active { color: rgba(255, 255, 255, 0.95); background: rgba(255, 255, 255, 0.12); }
+.msg-action-btn:disabled { opacity: 0.45; cursor: default; }
 .fb-btn {
   appearance: none; border: 1px solid var(--glass-border-soft); background: rgba(0, 0, 0, 0.22);
-  color: var(--muted); border-radius: 999px; padding: 1px 7px; font-size: 11px; line-height: 1.4;
+  color: var(--muted); border-radius: 999px; padding: 2px 9px; font-size: 11px; line-height: 1.4;
   cursor: pointer; transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
 }
 .fb-btn:hover { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
-.fb-status { font-size: 10.5px; color: var(--accent); }
+.fb-status { margin-left: 4px; font-size: 10.5px; color: var(--accent); }
 .feedback-edit-box { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .feedback-edit-box textarea {
   width: 100%; min-height: 54px; resize: vertical; border-radius: 9px;

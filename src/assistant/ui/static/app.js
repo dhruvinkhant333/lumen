@@ -265,44 +265,140 @@ async function submitStyleFeedback(payload) {
   return { ok: res.ok && Boolean(data.ok), data };
 }
 
+const ACTION_SVG_PATHS = {
+  upvote: ["M7 10v12", "M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"],
+  downvote: ["M17 14V2", "M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"],
+  edit: ["M12 20h9", "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"],
+  copy: ["M9 9h11a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"],
+  check: ["M20 6 9 17l-5-5"],
+};
+
+function makeActionIcon(name) {
+  const ns = ["http", "://www.w3.org/2000/svg"].join("");
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ACTION_SVG_PATHS[name] || []) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function makeActionBtn(action, label, title) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-action-btn";
+  btn.dataset.action = action;
+  btn.setAttribute("aria-label", label);
+  btn.title = title;
+  btn.appendChild(makeActionIcon(action));
+  return btn;
+}
+
+async function copyTextSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_e) {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch (_e) {
+    return false;
+  }
+}
+
 function attachBubbleFeedback(bubble, meta) {
   if (!bubble?.wrap || !bubble.body || !meta?.userText || !meta?.replyText) return;
-  const old = bubble.wrap.querySelector(".bubble-feedback");
+  const old = bubble.wrap.querySelector(".msg-actions");
   if (old) old.remove();
   const bar = document.createElement("div");
-  bar.className = "bubble-feedback";
-  const upBtn = document.createElement("button");
-  upBtn.type = "button";
-  upBtn.className = "fb-btn";
-  upBtn.textContent = "👍";
-  upBtn.title = "Save as good style example";
-  upBtn.setAttribute("aria-label", "Upvote reply style");
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.className = "fb-btn";
-  editBtn.textContent = "✏️";
-  editBtn.title = "Edit reply to teach Aria your style";
-  editBtn.setAttribute("aria-label", "Edit reply style");
+  bar.className = "msg-actions";
+  const upBtn = makeActionBtn("upvote", "Good reply", "Save as good reply");
+  const downBtn = makeActionBtn("downvote", "Poor reply", "Mark reply for improvement");
+  const editBtn = makeActionBtn("edit", "Edit ideal reply", "Edit reply to teach Aria your style");
+  const copyBtn = makeActionBtn("copy", "Copy reply", "Copy reply");
   const status = document.createElement("span");
   status.className = "fb-status";
   let statusTimer = null;
+  let copyTimer = null;
   const showStatus = (msg) => {
     clearTimeout(statusTimer);
     status.textContent = msg;
     bar.classList.add("has-status");
     statusTimer = setTimeout(() => { status.textContent = ""; bar.classList.remove("has-status"); }, 1800);
   };
+  const syncActiveBar = () => {
+    bar.classList.toggle("has-active", upBtn.classList.contains("is-active") || downBtn.classList.contains("is-active"));
+  };
   upBtn.addEventListener("click", async () => {
     upBtn.disabled = true;
-    const out = await submitStyleFeedback({
-      action: "upvote",
-      user_text: meta.userText,
-      assistant_reply: meta.replyText,
-      lang: meta.lang || activeLang(),
-      vibe: meta.vibe || "",
-    });
+    let out = { ok: false };
+    try {
+      out = await submitStyleFeedback({
+        action: "upvote", user_text: meta.userText, assistant_reply: meta.replyText,
+        lang: meta.lang || activeLang(), vibe: meta.vibe || "",
+      });
+    } catch (_e) { out = { ok: false }; }
     upBtn.disabled = false;
-    showStatus(out.ok ? "Saved" : "Failed");
+    if (out.ok) {
+      upBtn.classList.add("is-active");
+      downBtn.classList.remove("is-active");
+      syncActiveBar();
+      showStatus("Saved");
+    } else {
+      showStatus("Failed");
+    }
+  });
+  downBtn.addEventListener("click", async () => {
+    downBtn.disabled = true;
+    let out = { ok: false };
+    try {
+      out = await submitStyleFeedback({
+        action: "downvote", user_text: meta.userText, assistant_reply: meta.replyText,
+        lang: meta.lang || activeLang(), vibe: meta.vibe || "",
+      });
+    } catch (_e) { out = { ok: false }; }
+    downBtn.disabled = false;
+    if (out.ok) {
+      downBtn.classList.add("is-active");
+      upBtn.classList.remove("is-active");
+      syncActiveBar();
+      showStatus("Noted");
+    } else {
+      showStatus("Failed");
+    }
+  });
+  copyBtn.addEventListener("click", async () => {
+    const ok = await copyTextSafe(meta.replyText);
+    if (!ok) { showStatus("Copy failed"); return; }
+    clearTimeout(copyTimer);
+    copyBtn.textContent = "";
+    copyBtn.appendChild(makeActionIcon("check"));
+    copyBtn.classList.add("is-active");
+    copyTimer = setTimeout(() => {
+      copyBtn.textContent = "";
+      copyBtn.appendChild(makeActionIcon("copy"));
+      copyBtn.classList.remove("is-active");
+    }, 1400);
   });
   editBtn.addEventListener("click", () => {
     if (bar.classList.contains("editing")) {
@@ -343,12 +439,8 @@ function attachBubbleFeedback(bubble, meta) {
       let out = { ok: false };
       try {
         out = await submitStyleFeedback({
-          action: "edit",
-          user_text: meta.userText,
-          assistant_reply: meta.replyText,
-          edited_reply: edited,
-          lang: meta.lang || activeLang(),
-          vibe: meta.vibe || "",
+          action: "edit", user_text: meta.userText, assistant_reply: meta.replyText,
+          edited_reply: edited, lang: meta.lang || activeLang(), vibe: meta.vibe || "",
         });
       } catch (_err) {
         out = { ok: false };
@@ -359,10 +451,13 @@ function attachBubbleFeedback(bubble, meta) {
       if (out.ok) {
         meta.replyText = edited;
         renderFormattedText(bubble.body, edited);
+        upBtn.classList.add("is-active");
+        downBtn.classList.remove("is-active");
+        syncActiveBar();
         closeBox();
         showStatus("Saved");
       } else {
-        showStatus("Save failed");
+        showStatus(out.data?.error || "Save failed");
       }
     });
     acts.append(cancelBtn, saveBtn);
@@ -370,7 +465,7 @@ function attachBubbleFeedback(bubble, meta) {
     bubble.wrap.appendChild(box);
     ta.focus();
   });
-  bar.append(upBtn, editBtn, status);
+  bar.append(upBtn, downBtn, editBtn, copyBtn, status);
   bubble.wrap.appendChild(bar);
 }
 

@@ -153,6 +153,10 @@ CREATE TABLE IF NOT EXISTS style_exemplars (
     vibe TEXT NOT NULL DEFAULT '',
     user_text TEXT NOT NULL,
     assistant_reply TEXT NOT NULL,
+    rejected_reply TEXT NOT NULL DEFAULT '',
+    rating TEXT NOT NULL DEFAULT 'upvote',
+    category TEXT NOT NULL DEFAULT 'casual_banter',
+    split TEXT NOT NULL DEFAULT 'train',
     source TEXT NOT NULL DEFAULT 'upvote',
     created_at TEXT NOT NULL
 );
@@ -179,6 +183,48 @@ END;
 _VALID_FILLER_LANGS = frozenset({"hinglish", "en"})
 _VALID_FILLER_MOODS = frozenset({"thinking", "calm", "playful"})
 _VALID_FILLER_TIERS = frozenset({"short", "long", "bridge"})
+_VALID_EXEMPLAR_RATINGS = frozenset({"upvote", "downvote", "edit"})
+_VALID_EXEMPLAR_CATEGORIES = frozenset({"casual_banter", "warm_care", "tech_explain", "action_ack", "honest_refusal"})
+_VALID_EXEMPLAR_SPLITS = frozenset({"train", "holdout"})
+_SECRET_RE = re.compile(
+    r"(?i)(?:\b(?:password|passwd|pwd|otp|pin|api[_-]?key|access[_-]?token|secret[_-]?key|bearer)\s*[:=]\s*\S+"
+    r"|\bsk-[A-Za-z0-9_-]{12,}"
+    r"|\bAIza[0-9A-Za-z_-]{16,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{16,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\b(?:\d[ -]?){12,19}\b)"
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[-.\s]?)?(?:\(\d{3}\)|\d{3,5})[-.\s]?\d{3}[-.\s]?\d{4}(?!\w)")
+
+
+def contains_sensitive_secret(text: str) -> bool:
+    """Return True if text appears to contain credentials, API keys, OTP/PIN, or 12+ digit IDs."""
+    return bool(_SECRET_RE.search(str(text or "")))
+
+
+def scrub_pii(text: str) -> str:
+    """Redact obvious secrets, emails, and phone numbers before writing exports."""
+    out = _SECRET_RE.sub("[REDACTED_SECRET]", str(text or ""))
+    out = _EMAIL_RE.sub("[REDACTED_EMAIL]", out)
+    out = _PHONE_RE.sub("[REDACTED_PHONE]", out)
+    return out
+
+
+def classify_exemplar_category(vibe: str = "", user_text: str = "", assistant_reply: str = "") -> str:
+    """Classify a feedback pair into a balanced dataset category deterministically."""
+    v = str(vibe or "").strip().lower()
+    u = str(user_text or "").strip().lower()
+    a = str(assistant_reply or "").strip().lower()
+    if any(k in a for k in ("isn't animated yet", "not animated yet", "cannot see", "can't see", "can't actually", "not built yet")):
+        return "honest_refusal"
+    if any(k in a for k in ("moved over", "opened ", "reminder set", "heading back to my spot", "sent ", "camera updated")):
+        return "action_ack"
+    if v == "warm_care" or any(k in u for k in ("tired", "stressed", "sad", "exhausted", "overwhelmed", "thak", "pareshan")):
+        return "warm_care"
+    if v == "focused_sharp" or any(k in u for k in ("explain", "debug", "error", "python", "gradient", "backprop", "sql", "code", "algorithm", "traceback")):
+        return "tech_explain"
+    return "casual_banter"
 _ARIA_SEED_FILLERS: tuple[tuple[str, str, str, str], ...] = (
     # short (~0.7-1.2s)
     ("hinglish", "calm", "short", "Hmm..."),
@@ -281,6 +327,20 @@ class MemoryStore:
             except sqlite3.OperationalError as exc:
                 if "duplicate column name" not in str(exc).lower():
                     raise
+        # Non-destructive Milestone 12C curation columns on style_exemplars.
+        se_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(style_exemplars)").fetchall()}
+        for col, ddl in (
+            ("rejected_reply", "TEXT NOT NULL DEFAULT ''"),
+            ("rating", "TEXT NOT NULL DEFAULT 'upvote'"),
+            ("category", "TEXT NOT NULL DEFAULT 'casual_banter'"),
+            ("split", "TEXT NOT NULL DEFAULT 'train'"),
+        ):
+            if col not in se_cols:
+                try:
+                    self._conn.execute(f"ALTER TABLE style_exemplars ADD COLUMN {col} {ddl}")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
         self._seed_voice_fillers()
         self._conn.commit()
 
@@ -877,28 +937,73 @@ class MemoryStore:
         lang: str = "hinglish",
         vibe: str = "",
         source: str = "upvote",
+        rejected_reply: str = "",
+        rating: str | None = None,
+        category: str | None = None,
+        split: str = "train",
     ) -> dict[str, Any]:
         eid = str(entity_id or "aria").strip().lower() or "aria"
-        u_txt = str(user_text or "").strip()
-        a_txt = str(assistant_reply or "").strip()
-        if not u_txt or not a_txt:
+        raw_u = str(user_text or "").strip()
+        raw_a = str(assistant_reply or "").strip()
+        raw_rej = str(rejected_reply or "").strip()
+        if not raw_u or not raw_a:
             raise ValueError("user_text and assistant_reply are required.")
-        norm_lang = str(lang or "hinglish").strip().lower()
+        if contains_sensitive_secret(raw_u) or contains_sensitive_secret(raw_a) or contains_sensitive_secret(raw_rej):
+            raise ValueError("Refusing to store sensitive secret or credential in style_exemplars.")
+        u_txt = scrub_pii(raw_u)
+        a_txt = scrub_pii(raw_a)
+        rej_txt = scrub_pii(raw_rej) if raw_rej else ""
+        norm_lang = str(lang or "en").strip().lower()
         if norm_lang not in {"en", "hinglish"}:
-            norm_lang = "hinglish"
+            norm_lang = "en"
         norm_src = str(source or "upvote").strip().lower()
-        if norm_src not in {"upvote", "edit"}:
+        if norm_src not in _VALID_EXEMPLAR_RATINGS:
             norm_src = "upvote"
+        norm_rating = str(rating or norm_src).strip().lower()
+        if norm_rating not in _VALID_EXEMPLAR_RATINGS:
+            norm_rating = norm_src
         norm_vibe = str(vibe or "").strip().lower()[:40]
+        norm_cat = str(category or "").strip().lower()
+        if norm_cat not in _VALID_EXEMPLAR_CATEGORIES:
+            norm_cat = classify_exemplar_category(norm_vibe, u_txt, a_txt)
+        norm_split = str(split or "train").strip().lower()
+        if norm_split not in _VALID_EXEMPLAR_SPLITS:
+            norm_split = "train"
+        if norm_rating == "downvote" and not rej_txt:
+            rej_txt = a_txt
+        norm_u_key = self._norm_filler_text(u_txt)
+        norm_a_key = self._norm_filler_text(a_txt)
         now = _utc_now()
         conn = self._require_conn()
         with conn:
-            cur = conn.execute(
-                "INSERT INTO style_exemplars (entity_id, lang, vibe, user_text, assistant_reply, source, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (eid, norm_lang, norm_vibe, u_txt, a_txt, norm_src, now),
+            dup_rows = conn.execute(
+                "SELECT id, user_text, assistant_reply FROM style_exemplars "
+                "WHERE entity_id = ? AND rating = ?",
+                (eid, norm_rating),
+            ).fetchall()
+            dup_id = next(
+                (
+                    int(r["id"]) for r in dup_rows
+                    if self._norm_filler_text(r["user_text"]) == norm_u_key
+                    and self._norm_filler_text(r["assistant_reply"]) == norm_a_key
+                ),
+                None,
             )
-            row_id = int(cur.lastrowid or 0)
+            if dup_id is not None:
+                conn.execute(
+                    "UPDATE style_exemplars SET lang = ?, vibe = ?, rejected_reply = ?, "
+                    "category = ?, split = ?, source = ?, created_at = ? WHERE id = ?",
+                    (norm_lang, norm_vibe, rej_txt, norm_cat, norm_split, norm_src, now, dup_id),
+                )
+                row_id = dup_id
+            else:
+                cur = conn.execute(
+                    "INSERT INTO style_exemplars "
+                    "(entity_id, lang, vibe, user_text, assistant_reply, rejected_reply, rating, category, split, source, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (eid, norm_lang, norm_vibe, u_txt, a_txt, rej_txt, norm_rating, norm_cat, norm_split, norm_src, now),
+                )
+                row_id = int(cur.lastrowid or 0)
         return {
             "id": row_id,
             "entity_id": eid,
@@ -906,6 +1011,10 @@ class MemoryStore:
             "vibe": norm_vibe,
             "user_text": u_txt,
             "assistant_reply": a_txt,
+            "rejected_reply": rej_txt,
+            "rating": norm_rating,
+            "category": norm_cat,
+            "split": norm_split,
             "source": norm_src,
             "created_at": now,
         }
@@ -915,7 +1024,7 @@ class MemoryStore:
             return []
         eid = str(entity_id or "aria").strip().lower() or "aria"
         rows = self._require_conn().execute(
-            "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
+            "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, rejected_reply, rating, category, split, source, created_at "
             "FROM style_exemplars WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
             (eid, limit),
         ).fetchall()
@@ -948,19 +1057,23 @@ class MemoryStore:
             fts_query = " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens))
             if norm_lang:
                 rows = conn.execute(
-                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, s.source, s.created_at, "
+                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, "
+                    "s.rejected_reply, s.rating, s.category, s.split, s.source, s.created_at, "
                     "bm25(style_exemplars_fts) AS rank "
                     "FROM style_exemplars_fts JOIN style_exemplars s ON s.id = style_exemplars_fts.rowid "
                     "WHERE style_exemplars_fts MATCH ? AND s.entity_id = ? AND s.lang = ? "
+                    "AND s.rating IN ('upvote', 'edit') AND s.split = 'train' "
                     "ORDER BY rank ASC, s.id DESC LIMIT ?",
                     (fts_query, eid, norm_lang, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, s.source, s.created_at, "
+                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, "
+                    "s.rejected_reply, s.rating, s.category, s.split, s.source, s.created_at, "
                     "bm25(style_exemplars_fts) AS rank "
                     "FROM style_exemplars_fts JOIN style_exemplars s ON s.id = style_exemplars_fts.rowid "
                     "WHERE style_exemplars_fts MATCH ? AND s.entity_id = ? "
+                    "AND s.rating IN ('upvote', 'edit') AND s.split = 'train' "
                     "ORDER BY rank ASC, s.id DESC LIMIT ?",
                     (fts_query, eid, limit),
                 ).fetchall()
@@ -971,18 +1084,20 @@ class MemoryStore:
                 item.pop("rank", None)
                 out.append(item)
             return out
-        # Fallback: up to 2 most recent exemplars for (entity_id, lang) so even 2-3 edits immediately shape tone.
+        # Fallback: up to 2 most recent positive train exemplars for (entity_id, lang).
         fb_limit = min(2, limit)
         if norm_lang:
             fb_rows = conn.execute(
-                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
-                "FROM style_exemplars WHERE entity_id = ? AND lang = ? ORDER BY id DESC LIMIT ?",
+                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, rejected_reply, rating, category, split, source, created_at "
+                "FROM style_exemplars WHERE entity_id = ? AND lang = ? "
+                "AND rating IN ('upvote', 'edit') AND split = 'train' ORDER BY id DESC LIMIT ?",
                 (eid, norm_lang, fb_limit),
             ).fetchall()
         else:
             fb_rows = conn.execute(
-                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
-                "FROM style_exemplars WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
+                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, rejected_reply, rating, category, split, source, created_at "
+                "FROM style_exemplars WHERE entity_id = ? "
+                "AND rating IN ('upvote', 'edit') AND split = 'train' ORDER BY id DESC LIMIT ?",
                 (eid, fb_limit),
             ).fetchall()
         return [dict(r) for r in fb_rows]
