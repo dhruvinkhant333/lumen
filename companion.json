@@ -24,13 +24,16 @@
     "thinking_fillers": false
   },
   "stt": {
-    "beam_size": 2,
+    "model": "base.en",
+    "beam_size": 1,
     "condition_on_previous_text": false,
     "repetition_penalty": 1.15,
     "no_repeat_ngram_size": 2
   },
   "features": {
-    "worlds_3d": false
+    "worlds_3d": false,
+    "life_routines": false,
+    "auto_lessons": false
   },
   "ui": {
     "theme": "midnight",

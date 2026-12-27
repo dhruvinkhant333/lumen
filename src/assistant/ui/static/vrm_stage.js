@@ -15,8 +15,8 @@ const EXPR_KEYS = ["neutral", "happy", "angry", "sad", "relaxed", "surprised", "
 const VRM0_MAP = { happy: "joy", sad: "sorrow", relaxed: "fun", angry: "angry", surprised: "surprised", neutral: "neutral" };
 const ROOM_CAM = { camZMul: 4.55, focusRatio: 0.64 };
 const CLOSEUP_CAM = { camZMul: 0.90, focusRatio: 0.80 };
-const PORTRAIT_CAM = { camZMul: 1.72, focusRatio: 0.73, xOffset: 0.33 };
-const PORTRAIT_CLOSE_CAM = { camZMul: 1.18, focusRatio: 0.79, xOffset: 0.33 };
+const PORTRAIT_CAM = { camZMul: 1.24, focusRatio: 0.83, xOffset: 0.33 };
+const PORTRAIT_CLOSE_CAM = { camZMul: 0.96, focusRatio: 0.85, xOffset: 0.33 };
 const ANCHOR_ALIAS = { study_desk: "desk", lounge_spot: "bed", lounge: "bed", couch: "bed", sofa: "bed" };
 const ACTIVITY_GAZE = {
   desk: { yaw: 0.42, pitch: -0.22 },

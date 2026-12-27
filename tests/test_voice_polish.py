@@ -73,7 +73,7 @@ class TestVoicePolish(unittest.TestCase):
     def test_config_whisper_model_resolution_and_defaults(self) -> None:
         with patch.dict(os.environ, _env_without_whisper_model(), clear=True):
             default_cfg = Config(workspace_root=self.tmp)
-            self.assertEqual(default_cfg.whisper_model, "small")
+            self.assertEqual(default_cfg.whisper_model, "base.en")
             self.assertEqual(default_cfg.hi_voice_model, "en_US-lessac-medium.onnx")
             self.assertEqual(default_cfg.whisper_beam_size, 1)
             self.assertIsInstance(default_cfg.whisper_initial_prompt, str)

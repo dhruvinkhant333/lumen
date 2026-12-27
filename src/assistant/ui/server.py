@@ -954,6 +954,13 @@ class UIBridge:
         from assistant.voice.providers.kokoro_provider import prewarm_async
         return prewarm_async(self.cfg)
 
+    def prewarm_stt(self) -> bool:
+        """Pre-warm faster-whisper STT model in a daemon thread so first voice turn has 0ms load latency."""
+        if self._client_override is not None:
+            return False
+        from assistant.voice.stt import prewarm_async
+        return prewarm_async(self.cfg.whisper_model)
+
     def prewarm_ollama(self) -> bool:
         """Pre-warm local Ollama model in a daemon thread so Turn 1 avoids cold-load latency."""
         if self._client_override is not None:
@@ -2121,11 +2128,14 @@ class UIBridge:
             mems = memory.search_memories(effective_msg, limit=3)
             mem_blk = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
             self.life.note_interaction(effective_msg)
-            learn_blk = build_learning_context(memory, effective_msg, entity_id=ent_id, entity_names=ent_names)
+            learn_blk = (
+                build_learning_context(memory, effective_msg, entity_id=ent_id, entity_names=ent_names)
+                if self.cfg.feature_auto_lessons else ""
+            )
             learn_part = f"\n\n{learn_blk}" if learn_blk else ""
             snap_cur = self.life.snapshot("chatting")
             dt_note = format_local_datetime_note() if needs_datetime_grounding(effective_msg) else ""
-            if self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
+            if self.cfg.feature_life_routines and self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
                 world_note = self.life.prompt_note("chatting", entity=active_ent)
                 life_note = f"{dt_note}\n{world_note}".strip() if dt_note else world_note
             else:
@@ -2484,6 +2494,7 @@ class UIBridge:
             stt_lang = "en"
             init_p = self._build_stt_vocab_prompt("en")
             try:
+                t_stt = time.monotonic()
                 raw_tx, _det_stt_lang = transcribe_wav(
                     wav_path, model_size=self.cfg.whisper_model, language=stt_lang,
                     beam_size=self.cfg.whisper_beam_size, initial_prompt=init_p,
@@ -2492,6 +2503,8 @@ class UIBridge:
                     no_repeat_ngram_size=self.cfg.whisper_no_repeat_ngram_size,
                 )
                 cleaned = str(raw_tx or "").strip()
+                stt_ms = int((time.monotonic() - t_stt) * 1000)
+                print(f'[STT] {stt_ms}ms text="{cleaned}"', flush=True)
             finally:
                 wav_path.unlink(missing_ok=True)
             if not cleaned:
@@ -2636,11 +2649,14 @@ class UIBridge:
                     if not started and filler_cache_miss and self._client_override is None:
                         print("[FILLERS] no cached filler available for this turn (warming priority set)", flush=True)
                         self.warm_fillers()
-                learn_blk = build_learning_context(memory, effective_v, entity_id=ent_id, entity_names=ent_names)
+                learn_blk = (
+                    build_learning_context(memory, effective_v, entity_id=ent_id, entity_names=ent_names)
+                    if self.cfg.feature_auto_lessons else ""
+                )
                 learn_part = f"\n\n{learn_blk}" if learn_blk else ""
                 snap_v = self.life.snapshot("voice")
                 dt_note_v = format_local_datetime_note() if needs_datetime_grounding(effective_v) else ""
-                if self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
+                if self.cfg.feature_life_routines and self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
                     wn_v = self.life.prompt_note("voice", entity=active_ent)
                     life_note = f"{dt_note_v}\n{wn_v}".strip() if dt_note_v else wn_v
                 else:

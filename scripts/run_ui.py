@@ -26,6 +26,7 @@ def main() -> int:
     args = parser.parse_args()
     server = create_server(port=args.port)
     server.bridge.prewarm_tts()
+    server.bridge.prewarm_stt()
     server.bridge.prewarm_ollama()
     if server.bridge.thinking_fillers:
         server.bridge.warm_fillers()

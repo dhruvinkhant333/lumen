@@ -222,7 +222,7 @@ class TestMilestone6(unittest.TestCase):
         self.assertEqual(cfg.voice_length_scale, 0.97)
         self.assertEqual(cfg.voice_lead_silence_ms, 150)
         self.assertEqual(cfg.voice_max_pause_ms, 110)
-        self.assertEqual(cfg.whisper_beam_size, 2)
+        self.assertEqual(cfg.whisper_beam_size, 1)
         self.assertFalse(cfg.whisper_condition_on_previous_text)
         self.assertEqual(cfg.whisper_repetition_penalty, 1.15)
         self.assertEqual(cfg.whisper_no_repeat_ngram_size, 2)

@@ -276,10 +276,7 @@ def _handle_slash(
         return False, talk_once("en", cfg, chat_fn)
     return False, f"Unknown command: {cmd}. Type /help for options."
 
-_VOICE_REPLY_HINT = (
-    "Spoken voice turn: reply in natural, soft, calm English (1-3 short sentences, no lists). "
-    "If the audio seems unclear, gently ask Leo to repeat it."
-)
+_VOICE_REPLY_HINT = "Spoken voice turn: reply in natural, warm, everyday English (1-3 short sentences, no lists)."
 
 def _kb_ground(text: str, registry: PermissionRegistry, cfg: Config | None) -> str:
     if cfg is None or not cfg.knowledge_db_path.is_file():
@@ -311,9 +308,9 @@ def _handle_chat(
     sid = session_id or memory.latest_session_id() or memory.new_session_id()
     mems = memory.search_memories(text, limit=3)
     mem_block = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
-    learn_block = build_learning_context(memory, text)
+    learn_block = build_learning_context(memory, text) if (cfg is not None and cfg.feature_auto_lessons) else ""
     learn_part = f"\n\n{learn_block}" if learn_block else ""
-    life_note = LifeEngine(cfg).prompt_note("chatting") if cfg is not None else ""
+    life_note = LifeEngine(cfg).prompt_note("chatting") if (cfg is not None and cfg.feature_life_routines) else ""
     life_part = f"\n\n{life_note}" if life_note else ""
     kb_block = _kb_ground(text, registry, cfg)
     extra_block = f"\n\n{extra_system}" if extra_system else ""

@@ -125,6 +125,8 @@ class Config:
     ui_stage_mode: str = "portrait"
     ui_language: str = "en"
     feature_worlds_3d: bool = False
+    feature_life_routines: bool = False
+    feature_auto_lessons: bool = False
     persona_name: str = "Aria"
     persona_user_name: str = "Leo"
     persona_gender: str = "female"
@@ -286,6 +288,8 @@ class Config:
             object.__setattr__(self, "voice_max_pause_ms", int(voice["max_pause_ms"]))
         if isinstance(voice.get("thinking_fillers"), bool):
             object.__setattr__(self, "voice_thinking_fillers", voice["thinking_fillers"])
+        if isinstance(stt.get("model"), str) and stt["model"].strip():
+            object.__setattr__(self, "whisper_model", stt["model"].strip())
         if isinstance(stt.get("beam_size"), int) and not isinstance(stt.get("beam_size"), bool):
             object.__setattr__(self, "whisper_beam_size", int(stt["beam_size"]))
         if isinstance(stt.get("condition_on_previous_text"), bool):
@@ -301,8 +305,9 @@ class Config:
             object.__setattr__(self, "ui_stage_mode", ui["stage_mode"].strip().lower())
         if isinstance(ui.get("language"), str) and ui["language"].strip().lower() == "en":
             object.__setattr__(self, "ui_language", "en")
-        if isinstance(merged["features"].get("worlds_3d"), bool):
-            object.__setattr__(self, "feature_worlds_3d", merged["features"]["worlds_3d"])
+        for fk, fattr in (("worlds_3d", "feature_worlds_3d"), ("life_routines", "feature_life_routines"), ("auto_lessons", "feature_auto_lessons")):
+            if isinstance(merged["features"].get(fk), bool):
+                object.__setattr__(self, fattr, merged["features"][fk])
 
     def __post_init__(self) -> None:
         self._apply_json_settings()
@@ -314,7 +319,7 @@ class Config:
             elif (local_turbo / "model.bin").is_file():
                 resolved = str(local_turbo)
             else:
-                resolved = "small"
+                resolved = "base.en"
             object.__setattr__(self, "whisper_model", resolved)
         if not self.knowledge_roots:
             raw_roots = os.environ.get("COMPANION_KNOWLEDGE_ROOTS", "").strip()

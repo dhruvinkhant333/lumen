@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -47,9 +48,26 @@ def _load_model(model_size: str) -> Any:
     return model
 
 
+def prewarm_async(model_size: str = "base.en") -> bool:
+    """Pre-load the Whisper CPU int8 model once in a daemon thread (0ms Turn-1 load overhead)."""
+    if not is_stt_available():
+        return False
+    target = str(model_size or "base.en").strip() or "base.en"
+
+    def _warm() -> None:
+        try:
+            _load_model(target)
+            print(f"[STT] whisper pre-warmed ({Path(target).name})", flush=True)
+        except Exception as exc:
+            print(f"[STT] whisper pre-warm skipped ({type(exc).__name__}: {exc})", flush=True)
+
+    threading.Thread(target=_warm, name="whisper-prewarm", daemon=True).start()
+    return True
+
+
 def transcribe_wav(
     wav_path: str | Path,
-    model_size: str = "small",
+    model_size: str = "base.en",
     language: str | None = "en",
     beam_size: int = 1,
     initial_prompt: str | None = None,

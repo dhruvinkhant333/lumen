@@ -7,6 +7,12 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const CROSSFADE_S = 0.35;
 const KNOWN_VRMA = new Set(["idle", "walk", "sit", "talk", "think", "wave"]);
+const FINGER_BONES = [
+  "leftIndexProximal", "leftIndexIntermediate", "leftMiddleProximal", "leftMiddleIntermediate",
+  "leftRingProximal", "leftRingIntermediate", "leftLittleProximal", "leftLittleIntermediate",
+  "rightIndexProximal", "rightIndexIntermediate", "rightMiddleProximal", "rightMiddleIntermediate",
+  "rightRingProximal", "rightRingIntermediate", "rightLittleProximal", "rightLittleIntermediate",
+];
 const POSTURE_BASES = {
   at_desk:         { spineX: 0.03,  armDrop: 1.18, armFwd: -0.08, elbowY: 0.24, shoulderDrop: 0.04, handZ: 0.05 },
   seated_relaxed:  { spineX: -0.02, armDrop: 1.22, armFwd: -0.05, elbowY: 0.18, shoulderDrop: 0.05, handZ: 0.04 },
@@ -208,5 +214,6 @@ export class VRMMotionController {
     setRot(lArm, lArmX, lArmY, lArmZ, k); setRot(rArm, rArmX, rArmY, rArmZ, k);
     setRot(lLow, lLowX, lLowY, lLowZ, k); setRot(rLow, rLowX, rLowY, rLowZ, k);
     setRot(lHand, 0, 0, lHandZ, k); setRot(rHand, 0, 0, rHandZ, k);
+    for (const fn of FINGER_BONES) setRot(bone(fn), 0, 0, (fn[0] === "l" ? -1 : 1) * (fn.endsWith("Proximal") ? 0.16 : 0.22), k);
   }
 }

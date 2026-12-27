@@ -125,7 +125,7 @@ class Milestone12GTests(unittest.TestCase):
         self.assertIn("lArmZ = -(1.19 - talk * 0.065", motion)
         self.assertIn("rArmZ = 1.19 - talk * 0.065", motion)
         self.assertIn("lElbow = 0.26 + talk * 0.26", motion)
-        self.assertIn("camZMul: 1.72", stage)
+        self.assertIn("camZMul: 1.24", stage)
 
 
 if __name__ == "__main__":
