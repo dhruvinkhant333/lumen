@@ -162,13 +162,20 @@ _DEFAULT_BEAT_BLENDS: dict[str, dict[str, Any]] = {
 }
 
 
+_LOCKED_BEAT_MOODS = frozenset({
+    "super_happy", "wink", "shy", "pout", "smug", "angry", "annoyed",
+    "sad", "sleepy", "deadpan", "eyes_closed",
+})
+
 def _classify_beat(text: str, user_lower: str, fallback: str) -> str:
     low = text.lower().strip()
     if not low:
         return fallback
+    if fallback in _LOCKED_BEAT_MOODS:
+        return fallback
     if any(w in low for w in _BEAT_TEASE_WORDS):
         return "teasing_smirk"
-    if any(w in low for w in _BEAT_SURP_WORDS) or (low.endswith("!") and len(low) <= 60):
+    if any(w in low for w in _BEAT_SURP_WORDS):
         return "surprised"
     if low.endswith("?"):
         return "curious_tilt"

@@ -234,6 +234,22 @@ function closeActiveEditBox() {
 function clearBeatTimers() {
   for (const id of activeBeatTimers) clearTimeout(id);
   activeBeatTimers = [];
+  if (AriaPresence?._vrm?.cancelShowcase) AriaPresence._vrm.cancelShowcase();
+}
+
+function scheduleExpressionShowcase(expressions, stepMs = 1400) {
+  clearBeatTimers();
+  const list = Array.isArray(expressions) ? expressions.filter(Boolean) : [];
+  if (!list.length) return;
+  if (AriaPresence?._vrm?.playExpressionShowcase) {
+    AriaPresence._vrm.playExpressionShowcase(list, stepMs);
+    return;
+  }
+  const step = Math.max(400, Number(stepMs) || 1400);
+  list.forEach((expr, idx) => {
+    if (idx === 0) AriaPresence.setExpression(expr, undefined, { react: true });
+    else activeBeatTimers.push(setTimeout(() => AriaPresence.setExpression(expr, undefined, { react: true }), idx * step));
+  });
 }
 
 function scheduleSilentBeats(beats) {
@@ -893,8 +909,11 @@ async function sendChat(message) {
         if (data.vibe) turnVibe = data.vibe;
         if (!fullText) assistant.body.textContent = "Thinking...";
       } else if (ev === "expression") {
+        clearBeatTimers();
         AriaPresence.setExpression(data.name, data.blend);
         if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+      } else if (ev === "expression_showcase") {
+        scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       } else if (ev === "expression_beats") {
         if (!voicePending) scheduleSilentBeats(data.beats || []);
       } else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
@@ -906,6 +925,7 @@ async function sendChat(message) {
         voicePending = false;
         audioStarted = true;
         setUIState("SPEAKING");
+        if (data.expression) AriaPresence.setExpression(data.expression, undefined, { react: false });
         if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes);
         if (!isReplay && !revealed && finalTxt) {
           revealed = true;
@@ -916,6 +936,7 @@ async function sendChat(message) {
           }
         }
       } else if (ev === "audio_segment") {
+        if (data.expression) AriaPresence.setExpression(data.expression, undefined, { react: false });
         if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
         const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
         if (segTxt && data.index !== 0) {
@@ -1136,8 +1157,12 @@ async function stopVoiceStream() {
       if (ev === "state") setUIState(data.state);
       else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
       else if (ev === "expression") {
+        clearBeatTimers();
         AriaPresence.setExpression(data.name, data.blend);
         if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+      }
+      else if (ev === "expression_showcase") {
+        scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
@@ -1146,8 +1171,13 @@ async function stopVoiceStream() {
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
-      else if (ev === "audio_start") { if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes); startSynced(data); }
+      else if (ev === "audio_start") {
+        if (data.expression) AriaPresence.setExpression(data.expression, undefined, { react: false });
+        if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes);
+        startSynced(data);
+      }
       else if (ev === "audio_segment") {
+        if (data.expression) AriaPresence.setExpression(data.expression, undefined, { react: false });
         if (Array.isArray(data.visemes)) AriaPresence.pushVisemes(data.visemes);
         const segTxt = (typeof data.text === "string") ? data.text.trim() : "";
         if (segTxt && data.index !== 0 && assistant) {

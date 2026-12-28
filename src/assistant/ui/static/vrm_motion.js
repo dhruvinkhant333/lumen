@@ -40,7 +40,7 @@ const setRot = (node, x, y, z, k) => {
 export class VRMMotionController {
   constructor() {
     this._t = 0; this._state = "idle"; this._posture = "at_desk";
-    this._greetTimer = 0; this._reactTimer = 0; this._headTilt = 0; this._mouth = 0;
+    this._greetTimer = 0; this._reactTimer = 0; this._headTilt = 0; this._headPitch = 0; this._headYaw = 0; this._exprBounce = 0; this._mouth = 0;
     this._closeup = false; this._lookAtUser = false; this._roomMode = false; this._portraitMode = false; this._typing = false;
     this._clips = new Map(); this._actions = new Map(); this._mixer = null; this._curAction = null; this._curKey = "";
     this._nextGlance = 2.6 + Math.random() * 2.4;
@@ -103,6 +103,7 @@ export class VRMMotionController {
   setRoomMode(on) { this._roomMode = Boolean(on); }
   setPortraitMode(on) { this._portraitMode = Boolean(on); }
   setHeadTilt(rad) { this._headTilt = clamp(Number(rad) || 0, -0.35, 0.35); }
+  setHeadOffset(pitch = 0, yaw = 0, tilt = 0, bounce = 0) { this._headPitch = clamp(Number(pitch) || 0, -0.32, 0.32); this._headYaw = clamp(Number(yaw) || 0, -0.38, 0.38); this._headTilt = clamp(Number(tilt) || 0, -0.35, 0.35); this._exprBounce = clamp(Number(bounce) || 0, 0, 0.08); }
   setMouthLevel(level) { this._mouth = clamp(Number(level) || 0, 0, 1); }
   setCloseup(on) { this._closeup = Boolean(on); }
   setLookAtUser(on) { this._lookAtUser = Boolean(on); }
@@ -158,12 +159,12 @@ export class VRMMotionController {
     }
 
     let spineX = base.spineX + breath * (this._portraitMode ? 0.024 : 0.016), spineY = sway * (this._portraitMode ? 0.044 : 0.026), spineZ = (this._portraitMode ? 0.020 : 0.0) + sway * (this._portraitMode ? 0.028 : 0.018);
-    let headX = this._glancePitch + breath * (this._portraitMode ? 0.018 : 0.010), headY = this._glanceYaw + sway * (this._portraitMode ? 0.026 : 0.0), headZ = this._headTilt * pGain + Math.sin(t * 0.72) * (this._portraitMode ? 0.032 : 0.016);
+    let headX = this._glancePitch + this._headPitch + breath * (this._portraitMode ? 0.018 : 0.010), headY = this._glanceYaw + this._headYaw + sway * (this._portraitMode ? 0.026 : 0.0), headZ = this._headTilt * pGain + Math.sin(t * 0.72) * (this._portraitMode ? 0.032 : 0.016);
     let lShZ = -(base.shoulderDrop + breath * 0.024), rShZ = base.shoulderDrop + breath * 0.024;
     let lArmX = base.armFwd - (this._portraitMode ? 0.09 + Math.sin(t * 0.75) * 0.025 : 0), lArmY = 0.0, lArmZ = -(base.armDrop + breath * 0.026);
     let rArmX = base.armFwd - (this._portraitMode ? 0.07 + Math.cos(t * 0.68) * 0.025 : 0), rArmY = 0.0, rArmZ = base.armDrop + breath * 0.026;
     let lElbow = base.elbowY + (this._portraitMode ? 0.18 : 0) + Math.sin(t * 0.88) * 0.06, rElbow = base.elbowY + (this._portraitMode ? 0.15 : 0) + Math.cos(t * 0.92) * 0.06;
-    let lHandZ = -(base.handZ + Math.sin(t * 1.15) * 0.038), rHandZ = base.handZ + Math.cos(t * 1.05) * 0.038, hipBob = 0;
+    let lHandZ = -(base.handZ + Math.sin(t * 1.15) * 0.038), rHandZ = base.handZ + Math.cos(t * 1.05) * 0.038, hipBob = this._exprBounce > 0 ? Math.abs(Math.sin(t * 7.2)) * this._exprBounce : 0;
 
     if (activeState === "listening" || (this._typing && activeState === "idle")) {
       const lean = activeState === "listening" ? 0.068 : 0.052;

@@ -6,10 +6,24 @@ import json, re
 from collections.abc import Callable
 from typing import Any
 
-VALID_EXPRESSIONS = (
-    "neutral", "soft_smile", "happy", "teasing_smirk",
-    "curious_tilt", "thinking", "surprised", "sleepy", "warm_care",
+CANONICAL_EXPRESSIONS = (
+    "neutral", "soft_smile", "happy", "super_happy", "shy", "warm_care",
+    "sad", "pout", "angry", "annoyed", "surprised", "confused",
+    "thinking", "smug", "sleepy", "deadpan", "wink", "eyes_closed",
 )
+VALID_EXPRESSIONS = (*CANONICAL_EXPRESSIONS, "teasing_smirk", "curious_tilt")
+EXPRESSION_ALIASES: dict[str, str] = {
+    "teasing_smirk": "smug", "smirk": "smug", "teasing": "smug",
+    "curious_tilt": "confused", "curious": "confused",
+    "blush": "shy", "blushing": "shy", "embarrassed": "shy",
+    "unimpressed": "annoyed", "irritated": "annoyed",
+    "shocked": "surprised", "wow": "surprised",
+    "joyful": "super_happy", "excited": "super_happy", "thrilled": "super_happy",
+    "tired": "sleepy", "flat": "deadpan", "blank": "deadpan",
+    "care": "warm_care", "caring": "warm_care", "warm": "warm_care",
+    "smile": "soft_smile", "winking": "wink",
+}
+ALL_EXPRESSION_NAMES: tuple[str, ...] = tuple(dict.fromkeys((*VALID_EXPRESSIONS, *EXPRESSION_ALIASES.keys())))
 VALID_CAMERAS = ("keep", "closeup", "room")
 TURN_ENVELOPE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -25,8 +39,8 @@ TURN_ENVELOPE_SCHEMA: dict[str, Any] = {
     "required": ["expression", "camera", "move_place", "move_anchor", "speak", "repeat_last", "reply"],
     "additionalProperties": False,
 }
-_EXPR_TOKEN_ALT = "|".join(sorted(VALID_EXPRESSIONS, key=len, reverse=True))
-_SNAKE_EXPR_ALT = "|".join(sorted((e for e in VALID_EXPRESSIONS if "_" in e), key=len, reverse=True))
+_EXPR_TOKEN_ALT = "|".join(sorted(ALL_EXPRESSION_NAMES, key=len, reverse=True))
+_SNAKE_EXPR_ALT = "|".join(sorted((e for e in ALL_EXPRESSION_NAMES if "_" in e), key=len, reverse=True))
 _EXPR_TAG_RE = re.compile(
     rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+|(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*)\]\s*",
     re.IGNORECASE,
@@ -41,6 +55,160 @@ _BOOL_RES = {k: re.compile(rf'"{k}"\s*:\s*(true|false)\b', re.IGNORECASE) for k 
 _REPLY_START_RE = re.compile(r'"reply"\s*:\s*"')
 _TOOL_KEY_RE = re.compile(r'"tool"\s*:\s*"')
 _ESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+def resolve_expression(name: str | None) -> str:
+    """Resolve canonical expression or alias to its compound recipe key."""
+    low = str(name or "").strip().lower()
+    if low in EXPRESSION_ALIASES:
+        return EXPRESSION_ALIASES[low]
+    if low in CANONICAL_EXPRESSIONS:
+        return low
+    for part in sorted(ALL_EXPRESSION_NAMES, key=len, reverse=True):
+        if "_" in low and part in low:
+            return EXPRESSION_ALIASES.get(part, part)
+    return "soft_smile"
+
+def infer_sentiment_expression(reply_text: str, user_text: str = "") -> str:
+    """Lightweight punctuation/keyword sentiment fallback when the LLM omits a mood tag."""
+    rep, usr = str(reply_text or "").strip().lower(), str(user_text or "").strip().lower()
+    if any(w in usr for w in ("tired", "sad", "stuck", "frustrated", "exhausted", "stress", "stressed", "upset", "anxious", "hurt", "tough")) or any(
+        w in rep for w in ("sorry", "tough", "i'm here", "take a break", "don't worry", "koi baat nahi", "chinta mat")
+    ):
+        return "warm_care"
+    if any(w in rep for w in ("good night", "sleepy", "yawn", "take a nap", "bedtime", "get some sleep")):
+        return "sleepy"
+    if any(w in rep for w in ("whoa", "wow", "no way", "shocked", "surprised", "wait what", "oh!", "arre!", "what?!")):
+        return "surprised"
+    if any(w in rep for w in ("furious", "unacceptable", "makes me mad", "so angry", "angry")):
+        return "angry"
+    if any(w in rep for w in ("unimpressed", "eye roll", "annoyed", "seriously?", "come on...")) or re.search(r"\bugh+\b", rep):
+        return "annoyed"
+    if any(w in rep for w in ("hmph", "not fair", "pout", "meanie", "hmpf")):
+        return "pout"
+    if any(w in rep for w in ("blush", "embarrass", "flatter", "aww stop", "shy", "stop it you")):
+        return "shy"
+    if any(w in rep for w in ("wink", "winking", "😉", "just between us", "our little secret")):
+        return "wink"
+    if any(w in rep for w in ("obviously", "told you so", "easy peasy", "smug", "naturally")):
+        return "smug"
+    if any(w in rep for w in ("deadpan", "bruh", "cool story", "very funny.")):
+        return "deadpan"
+    if any(w in rep for w in ("heartbreak", "miss you", "so sad", "unfortunate")):
+        return "sad"
+    if any(w in rep for w in ("laugh", "laughing", "giggle", "grin", "woohoo", "yay!", "so excited", "thrilled", "awesome!", "amazing!")):
+        return "super_happy"
+    if any(w in rep for w in ("haha", "lol", "awesome", "glad", "great", "love", "happy", "yay", "perfect")):
+        return "happy"
+    if any(w in rep for w in ("hmm", "let me think", "one sec", "ruko", "ek second")):
+        return "thinking"
+    if "?" in rep or any(w in rep for w in ("confused", "not sure", "weird", "wait,")):
+        return "confused"
+    return "soft_smile"
+
+SHOWCASE_EXPRESSIONS: tuple[str, ...] = (
+    "happy", "wink", "shy", "pout", "smug", "surprised", "angry", "sleepy", "soft_smile",
+)
+
+_SHOWCASE_RE = re.compile(
+    r"\b(?:(?:do|show(?:\s+me)?|try|cycle(?:\s+through)?|demonstrate|run|display)\s+(?:all\s+(?:the\s+|your\s+)?|your\s+|different\s+)(?:facial\s+)?(?:expressions?|moods?|feelings?|faces?)"
+    r"|express\s+different\s+(?:feelings?|emotions?|moods?|expressions?)"
+    r"|all\s+(?:the\s+|your\s+)?(?:facial\s+)?expressions?)\b",
+    re.IGNORECASE,
+)
+
+def detect_expression_showcase(user_text: str) -> bool:
+    """Return True when user asks Aria to cycle/show all or multiple facial expressions."""
+    raw = " ".join(str(user_text or "").strip().split())
+    return bool(raw and _SHOWCASE_RE.search(raw))
+
+_UNRIGGED_BODY_RE = re.compile(
+    r"\b(?:clap(?:ping)?|raise\s+(?:your\s+)?hands?|hands?\s+up|wave(?:\s+at\s+me|\s+hello|\s+hi)?|waving|"
+    r"(?:fix|brush|touch|twirl)\s+(?:your\s+)?hair|hug(?:\s+me)?|high[\s-]+five|thumbs?\s+up|cross\s+(?:your\s+)?arms)\b",
+    re.IGNORECASE,
+)
+
+def detect_unrigged_body_action(user_text: str) -> bool:
+    """Return True when user explicitly asks for an unrigged arm/hand/hair/hug body gesture."""
+    raw = " ".join(str(user_text or "").strip().split())
+    return bool(raw and _UNRIGGED_BODY_RE.search(raw))
+
+_REQ_EXPR_MAP: dict[str, str] = {
+    "soft smile": "soft_smile", "soft_smile": "soft_smile", "warm smile": "soft_smile", "smile": "soft_smile",
+    "super happy": "super_happy", "super_happy": "super_happy", "joyful": "super_happy", "excited": "super_happy", "thrilled": "super_happy",
+    "laugh": "super_happy", "laughing": "super_happy", "giggle": "super_happy", "giggling": "super_happy",
+    "happy": "happy", "grin": "happy", "grinning": "happy",
+    "warm care": "warm_care", "warm_care": "warm_care", "caring": "warm_care", "care": "warm_care",
+    "shy": "shy", "blush": "shy", "blushing": "shy", "embarrassed": "shy",
+    "sad": "sad", "pout": "pout", "pouting": "pout", "pouty": "pout",
+    "angry": "angry", "mad": "angry",
+    "annoyed": "annoyed", "unimpressed": "annoyed", "irritated": "annoyed",
+    "surprised": "surprised", "shocked": "surprised", "surprise": "surprised",
+    "close your eyes": "eyes_closed", "close eyes": "eyes_closed", "shut your eyes": "eyes_closed", "eyes closed": "eyes_closed",
+    "confused": "confused", "curious tilt": "confused", "curious_tilt": "confused", "curious": "confused",
+    "thinking": "thinking", "think": "thinking",
+    "smug": "smug", "teasing smirk": "smug", "teasing_smirk": "smug", "smirk": "smug",
+    "sleepy": "sleepy", "tired": "sleepy",
+    "deadpan": "deadpan", "blank": "deadpan", "flat": "deadpan",
+    "wink": "wink", "winking": "wink", "close one eye": "wink", "colse one eye": "wink", "one eye": "wink", "close 1 eye": "wink",
+}
+_REQ_EXPR_ALT = "|".join(sorted((re.escape(k) for k in _REQ_EXPR_MAP), key=len, reverse=True))
+_REQ_STANDALONE_RE = re.compile(
+    rf"^(?:hey\s+|aria[, ]+|please\s+|pls\s+|ok(?:ay)?[, ]+|now\s+)*(?:a\s+|an\s+)?({_REQ_EXPR_ALT})(?:\s+(?:face|expression|look|mood|please|pls|for\s+me|right\s+now))*[.!?\s]*$",
+    re.IGNORECASE,
+)
+_REQ_DEMO_RE = re.compile(
+    rf"^(?:hey\s+|aria[, ]+|please\s+|pls\s+|ok(?:ay)?[, ]+|now\s+)*"
+    rf"(?:(?:can|could|will|would)\s+you\s+|try\s+|let'?s\s+see\s+(?:you\s+)?)?"
+    rf"(?:show(?:\s+me)?|do|give(?:\s+me)?|make|act|look|be|pull|try|put\s+on|flash|give\s+us|start)\s+"
+    rf"(?:me\s+|us\s+)?(?:a\s+|an\s+|your\s+|that\s+|the\s+)?({_REQ_EXPR_ALT})"
+    rf"(?:\s+(?:face|expression|look|mood|smile|one|please|pls|for\s+me|right\s+now|like\s+you\s+can))*[.!?\s]*$",
+    re.IGNORECASE,
+)
+
+def detect_requested_expression(user_text: str) -> str | None:
+    """Detect explicit face/expression demo requests (<1ms) and return canonical recipe name or None."""
+    raw = " ".join(str(user_text or "").strip().split())
+    if not raw or len(raw) > 84:
+        return None
+    m = _REQ_STANDALONE_RE.match(raw) or _REQ_DEMO_RE.match(raw)
+    if m is not None:
+        key = m.group(1).strip().lower()
+        if key == "think" and raw.lower().strip(".!? ") == "think":
+            return None
+        return _REQ_EXPR_MAP.get(key)
+    if re.search(r"\b(?:close|colse)\s+(?:one|1)\s+eye\b", raw, re.IGNORECASE):
+        return "wink"
+    if re.search(r"\b(?:can|could)\s+you\s+wink\b", raw, re.IGNORECASE):
+        return "wink"
+    return None
+
+_EXPR_FIND_RE = re.compile(
+    rf"\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*))\]",
+    re.IGNORECASE,
+)
+
+def strip_all_expression_tags(text: str) -> str:
+    """Loop-strip ALL stacked/inline [expr:...] / [tag] and leading bare snake_case expression tags."""
+    raw = str(text or "")
+    prev = None
+    while raw and raw != prev:
+        prev = raw
+        if "[" in raw:
+            raw = _EXPR_TAG_RE.sub(" ", raw)
+        raw = strip_expression_prefix(raw)
+    cleaned = re.sub(r"[ \t]{2,}", " ", raw)
+    cleaned = re.sub(r"\s+([,.;!?])", r"\1", cleaned)
+    return cleaned.strip()
+
+def extract_inline_expression(chunk: str) -> tuple[str | None, str]:
+    """Extract the last resolved inline [tag] in chunk (handles stacked [a][b]) and strip all tags."""
+    raw = str(chunk or "")
+    expr: str | None = None
+    for m in _EXPR_FIND_RE.finditer(raw):
+        tok = (m.group(1) or m.group(2) or "").strip().lower()
+        if tok:
+            expr = EXPRESSION_ALIASES.get(tok, tok if tok in CANONICAL_EXPRESSIONS else resolve_expression(tok))
+    return expr, strip_all_expression_tags(raw)
 
 def strip_expression_prefix(text: str) -> str:
     """Strip leading bracketed [expr] or bare snake_case expression tokens (e.g. sleepy_warm_care)."""
@@ -71,8 +239,10 @@ def default_meta() -> dict[str, Any]:
     return {"expression": "neutral", "camera": "keep", "move_place": "", "move_anchor": "", "speak": False, "repeat_last": False}
 
 def _norm_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    expr, cam = str(meta.get("expression") or "neutral").strip().lower(), str(meta.get("camera") or "keep").strip().lower()
-    return {"expression": expr if expr in VALID_EXPRESSIONS else "neutral", "camera": cam if cam in VALID_CAMERAS else "keep", "move_place": str(meta.get("move_place") or "").strip().lower(), "move_anchor": str(meta.get("move_anchor") or "").strip().lower(), "speak": bool(meta.get("speak", False)), "repeat_last": bool(meta.get("repeat_last", False))}
+    raw_expr = str(meta.get("expression") or "neutral").strip().lower()
+    expr = raw_expr if raw_expr in VALID_EXPRESSIONS else (EXPRESSION_ALIASES.get(raw_expr) or "neutral")
+    cam = str(meta.get("camera") or "keep").strip().lower()
+    return {"expression": expr, "camera": cam if cam in VALID_CAMERAS else "keep", "move_place": str(meta.get("move_place") or "").strip().lower(), "move_anchor": str(meta.get("move_anchor") or "").strip().lower(), "speak": bool(meta.get("speak", False)), "repeat_last": bool(meta.get("repeat_last", False))}
 
 def build_envelope_instruction(places: list[dict[str, Any]], active_place_id: str) -> str:
     """Return concise schema guidance listing valid places and anchors for the active world."""

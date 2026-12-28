@@ -7,22 +7,38 @@ from pathlib import Path
 from typing import Any
 
 from assistant.config import Config
+from assistant.entities.registry import _EXPR_NAMES
 from assistant.voice.tts import TTSError, compress_pauses, pcm_duration_ms, strip_markdown
 
 KOKORO_SAMPLE_RATE = 24000
 KOKORO_VOICES: tuple[str, ...] = ("af_heart", "af_bella", "af_sky", "af_nova")
 KOKORO_SPEED_MAP: dict[str, float] = {
-    "happy": 1.01, "surprised": 1.01, "teasing_smirk": 1.01, "curious_tilt": 0.99,
-    "warm_care": 0.93, "sleepy": 0.93, "thinking": 0.97,
-    "focused": 0.97, "neutral": 0.97, "soft_smile": 0.97,
+    "happy": 1.01, "super_happy": 1.01, "surprised": 1.01, "teasing_smirk": 1.01, "smug": 1.0,
+    "curious_tilt": 0.99, "confused": 0.98, "shy": 0.95, "warm_care": 0.93, "sleepy": 0.93,
+    "sad": 0.93, "pout": 0.97, "angry": 1.01, "annoyed": 0.98, "deadpan": 0.95, "wink": 1.0,
+    "thinking": 0.97, "focused": 0.97, "neutral": 0.97, "soft_smile": 0.97,
 }
 _SENT_RE = re.compile(r"[^.!?\n]+[.!?]*")
 _FIRST_SENT_END_RE = re.compile(r"[.!?\n]+(?:\s+|$)")
 _CLAUSE_BREAK_RE = re.compile(r"(?:--|[—;,:])(?:\s+)")
 _WORD_RE = re.compile(r"\S+")
-_EXPR_NAMES = ("neutral", "soft_smile", "happy", "teasing_smirk", "curious_tilt", "thinking", "surprised", "sleepy", "warm_care")
 _EXPR_ALT = "|".join(sorted(_EXPR_NAMES, key=len, reverse=True))
+_SNAKE_EXPR_ALT = "|".join(sorted((e for e in _EXPR_NAMES if "_" in e), key=len, reverse=True))
 _STAGE_TAG_RE = re.compile(rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+|(?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*)\]\s*", re.IGNORECASE)
+_STAGE_TAG_FIND_RE = re.compile(rf"\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*))\]", re.IGNORECASE)
+_BARE_STAGE_PREFIX_RE = re.compile(rf"^\s*(?:(?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))+|{_SNAKE_EXPR_ALT})(?:\s*[:—\-]\s*|\s+|$)", re.IGNORECASE)
+_PARTIAL_STAGE_TAG_RE = re.compile(r"\[[a-z0-9_:]{0,28}$", re.IGNORECASE)
+_EXPR_ALIAS_LOCAL = {
+    "teasing_smirk": "smug", "smirk": "smug", "teasing": "smug",
+    "curious_tilt": "confused", "curious": "confused",
+    "blush": "shy", "blushing": "shy", "embarrassed": "shy",
+    "unimpressed": "annoyed", "irritated": "annoyed",
+    "shocked": "surprised", "wow": "surprised",
+    "joyful": "super_happy", "excited": "super_happy", "thrilled": "super_happy",
+    "tired": "sleepy", "flat": "deadpan", "blank": "deadpan",
+    "care": "warm_care", "caring": "warm_care", "warm": "warm_care",
+    "smile": "soft_smile", "winking": "wink",
+}
 _EMOJI_RE = re.compile(
     "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\U00002600-\U000027BF"
     "\U00002300-\U000023FF\U00002B00-\U00002BFF\U0000FE00-\U0000FE0F\U0000200D\U000020E3]+",
@@ -47,9 +63,41 @@ _CACHE_KEY: tuple[str, str] | None = None
 _CACHE_OBJ: Any = None
 
 
+def _resolve_expr_local(raw_tag: str | None) -> str | None:
+    tok = str(raw_tag or "").strip().lower()
+    if not tok:
+        return None
+    if tok in _EXPR_ALIAS_LOCAL:
+        return _EXPR_ALIAS_LOCAL[tok]
+    if tok in _EXPR_NAMES:
+        return tok
+    best: tuple[int, int, str] | None = None
+    for part in _EXPR_NAMES:
+        idx = tok.find(part)
+        if idx >= 0:
+            cand = (idx, -len(part), _EXPR_ALIAS_LOCAL.get(part, part))
+            if best is None or cand < best:
+                best = cand
+    return best[2] if best is not None else None
+
+
+def _strip_all_stage_tags(text: str) -> str:
+    raw = str(text or "")
+    prev = None
+    while raw and raw != prev:
+        prev = raw
+        if "[" in raw:
+            raw = _STAGE_TAG_RE.sub(" ", raw)
+        m_bare = _BARE_STAGE_PREFIX_RE.match(raw)
+        if m_bare:
+            raw = raw[m_bare.end():]
+    cleaned = _WS_RE.sub(" ", raw)
+    return re.sub(r"\s+([,.;!?])", r"\1", cleaned).strip()
+
+
 def sanitize_tts_text(text: str) -> str:
-    """Strip expression tags, emojis, pictographs, ZWJ/variation selectors, and stray markdown before Kokoro."""
-    cleaned = _STAGE_TAG_RE.sub(" ", str(text or ""))
+    """Strip ALL stacked/inline expression tags, emojis, pictographs, ZWJ/variation selectors, and stray markdown before Kokoro."""
+    cleaned = _strip_all_stage_tags(str(text or ""))
     cleaned = _EMOJI_RE.sub("", strip_markdown(cleaned))
     cleaned = _MD_STRIP_RE.sub("", cleaned)
     return _WS_RE.sub(" ", cleaned).strip()
@@ -211,13 +259,39 @@ class SentenceChunker:
         self._buf = ""
         self._first_emitted = False
         self._first_clause_words = max(2, int(first_clause_words))
+        self._pending_expr: str | None = None
 
-    def feed(self, chunk: str) -> list[str]:
-        if not chunk:
-            return []
-        self._buf += chunk
-        out: list[str] = []
-        while True:
+    def set_pending_expression(self, expr: str | None) -> None:
+        if expr and (resolved := _resolve_expr_local(expr)):
+            self._pending_expr = resolved
+
+    def _emit_seg(self, raw_seg: str, out: list[tuple[str | None, str]]) -> None:
+        clean = _strip_all_stage_tags(raw_seg)
+        if clean and sanitize_tts_text(clean):
+            self._first_emitted = True
+            out.append((self._pending_expr, clean))
+
+    def _drain(self, out: list[tuple[str | None, str]], *, flush: bool = False) -> None:
+        while self._buf:
+            tag_m = _STAGE_TAG_FIND_RE.search(self._buf)
+            if tag_m is not None:
+                before = self._buf[: tag_m.start()]
+                after = self._buf[tag_m.end() :]
+                if before.strip():
+                    self._emit_seg(before, out)
+                resolved = _resolve_expr_local(tag_m.group(1) or tag_m.group(2))
+                if resolved:
+                    self._pending_expr = resolved
+                self._buf = after.lstrip()
+                continue
+            if not flush and (pm := _PARTIAL_STAGE_TAG_RE.search(self._buf)) is not None and len(self._buf) - pm.start() < 28:
+                before = self._buf[: pm.start()]
+                if before.strip() and _FIRST_SENT_END_RE.search(before):
+                    m_pre = _FIRST_SENT_END_RE.search(before)
+                    if m_pre and m_pre.end() <= len(before):
+                        self._emit_seg(before[: m_pre.end()], out)
+                        self._buf = before[m_pre.end() :] + self._buf[pm.start() :]
+                break
             if not self._first_emitted:
                 matched_clause = None
                 for cm in _CLAUSE_BREAK_RE.finditer(self._buf):
@@ -227,25 +301,39 @@ class SentenceChunker:
                 if matched_clause is not None:
                     seg = self._buf[: matched_clause.end()].strip()
                     self._buf = self._buf[matched_clause.end() :]
-                    if seg and sanitize_tts_text(seg):
-                        self._first_emitted = True
-                        out.append(seg)
-                        continue
+                    self._emit_seg(seg, out)
+                    continue
             m = _FIRST_SENT_END_RE.search(self._buf)
             if m and m.end() <= len(self._buf) and (self._buf[m.end() - 1].isspace() or "\n" in m.group(0)):
                 seg = self._buf[: m.end()].strip()
                 self._buf = self._buf[m.end() :]
-                if seg and sanitize_tts_text(seg):
-                    self._first_emitted = True
-                    out.append(seg)
+                self._emit_seg(seg, out)
                 continue
+            if flush:
+                tail = self._buf.strip()
+                self._buf = ""
+                if tail:
+                    self._emit_seg(tail, out)
             break
+
+    def feed_segments(self, chunk: str) -> list[tuple[str | None, str]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: list[tuple[str | None, str]] = []
+        self._drain(out, flush=False)
         return out
 
+    def flush_segments(self) -> list[tuple[str | None, str]]:
+        out: list[tuple[str | None, str]] = []
+        self._drain(out, flush=True)
+        return out
+
+    def feed(self, chunk: str) -> list[str]:
+        return [txt for _expr, txt in self.feed_segments(chunk)]
+
     def flush(self) -> list[str]:
-        tail = self._buf.strip()
-        self._buf = ""
-        return [tail] if tail and sanitize_tts_text(tail) else []
+        return [txt for _expr, txt in self.flush_segments()]
 
 
 class KokoroSentenceStreamer:
@@ -275,8 +363,8 @@ class KokoroSentenceStreamer:
         self._synth_fn = synth_fn
         self.t0 = time.monotonic() if t0 is None else t0
         self._chunker = SentenceChunker()
-        self._sent_q: queue.Queue[str | None] = queue.Queue()
-        self._pcm_q: queue.Queue[tuple[int, str, bytes, int, list[dict[str, Any]], list[dict[str, Any]]] | BaseException | None] = queue.Queue()
+        self._sent_q: queue.Queue[tuple[str, str | None] | None] = queue.Queue()
+        self._pcm_q: queue.Queue[tuple[int, str, str | None, bytes, int, list[dict[str, Any]], list[dict[str, Any]]] | BaseException | None] = queue.Queue()
         self._started = False
         self._synth_t: threading.Thread | None = None
         self._play_t: threading.Thread | None = None
@@ -305,26 +393,31 @@ class KokoroSentenceStreamer:
         self._synth_t.start()
         self._play_t.start()
 
-    def feed(self, token_chunk: str) -> None:
-        for sent in self._chunker.feed(token_chunk):
-            self.feed_sentence(sent)
+    def set_pending_expression(self, expr: str | None) -> None:
+        if expr and (resolved := _resolve_expr_local(expr)):
+            self._chunker.set_pending_expression(resolved)
 
-    def feed_sentence(self, sent: str) -> None:
-        clean = str(sent or "").strip()
+    def feed(self, token_chunk: str) -> None:
+        for seg_expr, sent in self._chunker.feed_segments(token_chunk):
+            self.feed_sentence(sent, expression=seg_expr)
+
+    def feed_sentence(self, sent: str, *, expression: str | None = None) -> None:
+        clean = _strip_all_stage_tags(str(sent or ""))
         if not clean or not sanitize_tts_text(clean) or self._stopped():
             return
         if self.llm_s1_ms < 0:
             self.llm_s1_ms = (time.monotonic() - self.t0) * 1000.0
         self._ensure_started()
-        self._sent_q.put(clean)
+        seg_expr = _resolve_expr_local(expression) if expression else self._chunker._pending_expr
+        self._sent_q.put((clean, seg_expr))
 
     def has_pending(self) -> bool:
         """Return True if streaming already started or tokens remain buffered in the chunker."""
         return bool(self._started or self._chunker._buf.strip())
 
     def finish(self) -> None:
-        for sent in self._chunker.flush():
-            self.feed_sentence(sent)
+        for seg_expr, sent in self._chunker.flush_segments():
+            self.feed_sentence(sent, expression=seg_expr)
         if self._started:
             self._sent_q.put(None)
 
@@ -350,21 +443,23 @@ class KokoroSentenceStreamer:
         idx = 0
         try:
             while not self._stopped():
-                sent = self._sent_q.get()
-                if sent is None:
+                item = self._sent_q.get()
+                if item is None:
                     break
+                sent, seg_expr = item
+                use_expr = seg_expr or self.expression
                 ts0 = time.monotonic()
                 if self._synth_fn is not None:
-                    pcm_s, dur_s, cues_s = self._synth_fn(sent, self.cfg, voice=self.voice, expression=self.expression)
+                    pcm_s, dur_s, cues_s = self._synth_fn(sent, self.cfg, voice=self.voice, expression=use_expr)
                     vis_s: list[dict[str, Any]] = []
                 elif synthesize_pcm is not _ORIG_SYNTH_PCM:
-                    pcm_s, dur_s, cues_s = synthesize_pcm(sent, self.cfg, voice=self.voice, expression=self.expression)
+                    pcm_s, dur_s, cues_s = synthesize_pcm(sent, self.cfg, voice=self.voice, expression=use_expr)
                     vis_s = []
                 else:
-                    pcm_s, dur_s, cues_s, vis_s = _synth_with_visemes(sent, self.cfg, voice=self.voice, expression=self.expression)
+                    pcm_s, dur_s, cues_s, vis_s = _synth_with_visemes(sent, self.cfg, voice=self.voice, expression=use_expr)
                 if idx == 0:
                     self.tts_s1_ms = (time.monotonic() - ts0) * 1000.0
-                self._pcm_q.put((idx, sent, pcm_s, dur_s, cues_s, vis_s))
+                self._pcm_q.put((idx, sent, seg_expr, pcm_s, dur_s, cues_s, vis_s))
                 idx += 1
         except BaseException as exc:
             self._error = exc
@@ -391,7 +486,7 @@ class KokoroSentenceStreamer:
                     break
                 if self._stopped():
                     break
-                idx, sent, pcm, dur_ms, raw_cues, raw_vis = item
+                idx, sent, seg_expr, pcm, dur_ms, raw_cues, raw_vis = item
                 shifted = [
                     {**c, "time_ms": c["time_ms"] + self.total_dur_ms, "start_ms": c["start_ms"] + self.total_dur_ms,
                      "end_ms": c["end_ms"] + self.total_dur_ms, "char_start": c["char_start"] + char_off, "char_end": c["char_end"] + char_off}
@@ -412,7 +507,10 @@ class KokoroSentenceStreamer:
                 else:
                     if self.on_segment is not None:
                         try:
-                            self.on_segment({"text": sent, "duration_ms": dur_ms, "cues": raw_cues, "visemes": raw_vis, "index": idx, "provider": "kokoro"})
+                            seg_payload: dict[str, Any] = {"text": sent, "duration_ms": dur_ms, "cues": raw_cues, "visemes": raw_vis, "index": idx, "provider": "kokoro"}
+                            if seg_expr:
+                                seg_payload["expression"] = seg_expr
+                            self.on_segment(seg_payload)
                             self.segments_emitted += 1
                         except Exception:
                             pass
@@ -430,7 +528,10 @@ class KokoroSentenceStreamer:
                         self.first_audio_ms = (time.monotonic() - self.t0) * 1000.0
                         if self.on_audio_start is not None:
                             try:
-                                self.on_audio_start({"text": sent, "duration_ms": dur_ms, "cues": raw_cues, "visemes": raw_vis, "provider": "kokoro", "stream": True})
+                                start_payload: dict[str, Any] = {"text": sent, "duration_ms": dur_ms, "cues": raw_cues, "visemes": raw_vis, "provider": "kokoro", "stream": True}
+                                if seg_expr:
+                                    start_payload["expression"] = seg_expr
+                                self.on_audio_start(start_payload)
                                 self.segments_emitted += 1
                             except Exception:
                                 pass

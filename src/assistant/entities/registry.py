@@ -8,7 +8,15 @@ from typing import Any
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
-_EXPR_NAMES = ("neutral", "soft_smile", "happy", "teasing_smirk", "curious_tilt", "thinking", "surprised", "sleepy", "warm_care")
+_EXPR_NAMES = (
+    "neutral", "soft_smile", "happy", "super_happy", "shy", "warm_care",
+    "sad", "pout", "angry", "annoyed", "surprised", "confused",
+    "thinking", "smug", "sleepy", "deadpan", "wink",
+    "teasing_smirk", "curious_tilt", "smirk", "teasing", "curious",
+    "blush", "blushing", "embarrassed", "unimpressed", "irritated",
+    "shocked", "wow", "joyful", "excited", "thrilled", "tired",
+    "flat", "blank", "care", "caring", "warm", "smile", "winking",
+)
 _EXPR_ALT = "|".join(sorted(_EXPR_NAMES, key=len, reverse=True))
 _EXPR_PREFIX_RE = re.compile(
     rf"^\s*\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_ALT})(?:_(?:{_EXPR_ALT}))*))\]\s*",
@@ -114,16 +122,35 @@ _NEW_ARIA_PERSONA = (
 )
 _LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA, _V4_ARIA_PERSONA, _V5_ARIA_PERSONA, _V6_ARIA_PERSONA, _V7_ARIA_PERSONA, _V8_ARIA_PERSONA, _V9_ARIA_PERSONA, _V10_ARIA_PERSONA, _V11_ARIA_PERSONA, _V12_ARIA_PERSONA})
 
+def _expr_recipe(blend: dict[str, float], pitch: float = 0.0, yaw: float = 0.0, tilt: float = 0.0, ex: float = 0.0, ey: float = 0.0, idle_mouth: dict[str, float] | None = None, bounce: float = 0.0) -> dict[str, Any]:
+    out: dict[str, Any] = {"blend": blend, "head": {"pitch": pitch, "yaw": yaw, "tilt": tilt}, "eye": {"x": ex, "y": ey}, "head_tilt": tilt}
+    if idle_mouth:
+        out["idleMouth"] = idle_mouth
+    if bounce:
+        out["bounce"] = bounce
+    return out
+
+
 DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
-    "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
-    "soft_smile": {"blend": {"happy": 0.35, "relaxed": 0.35}, "head_tilt": 0.04},
-    "happy": {"blend": {"happy": 0.85, "relaxed": 0.15}, "head_tilt": 0.06},
-    "teasing_smirk": {"blend": {"happy": 0.45, "relaxed": 0.2, "lookRight": 0.18}, "head_tilt": 0.11},
-    "curious_tilt": {"blend": {"surprised": 0.25, "happy": 0.15}, "head_tilt": -0.14},
-    "thinking": {"blend": {"neutral": 0.4, "relaxed": 0.25, "lookUp": 0.25}, "head_tilt": 0.09},
-    "surprised": {"blend": {"surprised": 0.85}, "head_tilt": -0.05},
-    "sleepy": {"blend": {"relaxed": 0.75, "blink": 0.45}, "head_tilt": 0.08},
-    "warm_care": {"blend": {"happy": 0.4, "relaxed": 0.5, "sad": 0.12}, "head_tilt": -0.07},
+    "neutral": _expr_recipe({"neutral": 1.0}),
+    "soft_smile": _expr_recipe({"relaxed": 0.52, "happy": 0.20}, 0.01, 0.0, 0.04),
+    "happy": _expr_recipe({"happy": 0.72, "relaxed": 0.20}, -0.02, 0.0, 0.06, 0.0, 0.02),
+    "super_happy": _expr_recipe({"happy": 0.95}, -0.04, 0.0, 0.08, 0.0, 0.04, {"aa": 0.14}, 0.028),
+    "shy": _expr_recipe({"relaxed": 0.35, "blink": 0.25, "sad": 0.12}, 0.09, -0.08, -0.07, -0.20, -0.14),
+    "warm_care": _expr_recipe({"relaxed": 0.58, "happy": 0.18}, 0.03, 0.0, -0.06),
+    "sad": _expr_recipe({"sad": 0.82, "blink": 0.20}, 0.12, 0.0, -0.05, 0.0, -0.16),
+    "pout": _expr_recipe({"angry": 0.28, "sad": 0.24}, 0.03, 0.14, -0.06, -0.18, -0.04, {"ou": 0.36}),
+    "angry": _expr_recipe({"angry": 0.85}, 0.05, 0.0, 0.0, 0.0, 0.03, {"ee": 0.18}),
+    "annoyed": _expr_recipe({"angry": 0.38, "blink": 0.45}, 0.02, -0.08, 0.05, 0.28, 0.02),
+    "surprised": _expr_recipe({"surprised": 0.88}, -0.07, 0.0, -0.04, 0.0, 0.05, {"oh": 0.35}),
+    "confused": _expr_recipe({"surprised": 0.24, "blinkLeft": 0.18}, -0.03, -0.05, -0.14, 0.16, 0.12),
+    "thinking": _expr_recipe({"blink": 0.22, "relaxed": 0.18}, -0.06, -0.09, 0.11, -0.18, 0.16),
+    "smug": _expr_recipe({"blink": 0.38, "happy": 0.32, "angry": 0.14}, -0.07, -0.06, 0.11, 0.22, 0.0),
+    "sleepy": _expr_recipe({"blink": 0.60, "relaxed": 0.42}, 0.10, 0.0, 0.09, 0.0, -0.10),
+    "deadpan": _expr_recipe({"blink": 0.55}, 0.02, 0.0, 0.0),
+    "wink": _expr_recipe({"blinkRight": 0.96, "happy": 0.35, "relaxed": 0.25}, -0.02, 0.06, 0.13, 0.06, 0.02),
+    "teasing_smirk": _expr_recipe({"blink": 0.38, "happy": 0.32, "angry": 0.14}, -0.07, -0.06, 0.11, 0.22, 0.0),
+    "curious_tilt": _expr_recipe({"surprised": 0.24, "blinkLeft": 0.18}, -0.03, -0.05, -0.14, 0.16, 0.12),
 }
 
 
@@ -133,10 +160,14 @@ def _pick_valid_expr(raw_tag: str | None) -> str | None:
     low = raw_tag.strip().lower()
     if low in _EXPR_NAMES:
         return low
+    best: tuple[int, int, str] | None = None
     for part in _EXPR_NAMES:
-        if part in low:
-            return part
-    return low or None
+        idx = low.find(part)
+        if idx >= 0:
+            cand = (idx, -len(part), part)
+            if best is None or cand < best:
+                best = cand
+    return best[2] if best is not None else (low or None)
 
 
 def extract_expression_tag(text: str) -> tuple[str | None, str]:
@@ -350,6 +381,7 @@ class EntityRegistry:
         return cand if cand.is_file() else None
 
     def load_expressions(self, entity_id: str) -> dict[str, dict[str, Any]]:
+        defaults = {k: json.loads(json.dumps(v)) for k, v in DEFAULT_EXPRESSIONS.items()}
         try:
             p = self.expressions_file(entity_id)
         except ValueError:
@@ -358,10 +390,12 @@ class EntityRegistry:
             try:
                 raw = json.loads(p.read_text(encoding="utf-8"))
                 if isinstance(raw, dict) and raw:
+                    if str(entity_id or "").strip().lower() == "aria":
+                        return {**defaults, **raw}
                     return raw
             except (OSError, json.JSONDecodeError):
                 pass
-        return {k: {"blend": dict(v["blend"]), "head_tilt": v["head_tilt"]} for k, v in DEFAULT_EXPRESSIONS.items()}
+        return defaults
 
     def _load_all(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}

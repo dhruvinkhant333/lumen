@@ -20,8 +20,19 @@ from assistant.memory.learning import build_learning_context, consolidate_sessio
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
 from assistant.ui.envelope import (
+    ALL_EXPRESSION_NAMES as _ALL_EXPR_NAMES,
+    SHOWCASE_EXPRESSIONS as _SHOWCASE_EXPRS,
+    detect_expression_showcase as _detect_expr_showcase,
+    detect_requested_expression as _detect_req_expr,
+    detect_unrigged_body_action as _detect_unrigged_body,
+    extract_inline_expression as _extract_inline_expr,
+    infer_sentiment_expression as _infer_sentiment_expr,
+    resolve_expression as _resolve_expr,
+    strip_all_expression_tags as _strip_all_expr_tags,
     strip_expression_tags as _strip_expr_global,
 )
+_PARTIAL_INLINE_TAG_RE = re.compile(r"\[[a-z0-9_:]{0,28}$", re.IGNORECASE)
+_EXPR_BUF_PREFIXES = tuple(sorted({f"{e}_" for e in _ALL_EXPR_NAMES} | {e for e in _ALL_EXPR_NAMES if "_" in e}))
 from assistant.ui.intent_router import detect_typed_voice_mode, is_speech_negated, route_turn_intent
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -48,8 +59,8 @@ _META_LEAK_RE = re.compile(r"\s*\([^)]*(?:no\s+emoji|per\s+your\s+rules|emoji\w*
 
 
 def _clean_assistant_reply(text: str) -> str:
-    """Silently strip stray emojis and accidental meta-rule disclaimers from displayed replies."""
-    cleaned = _META_LEAK_RE.sub("", _strip_expr_global(str(text or "")))
+    """Silently strip ALL stacked/inline expression tags, stray emojis, and meta-rule disclaimers."""
+    cleaned = _META_LEAK_RE.sub("", _strip_all_expr_tags(str(text or "")))
     cleaned = _REPLY_EMOJI_RE.sub("", cleaned)
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
@@ -271,22 +282,21 @@ def infer_expression(reply_text: str, user_text: str = "") -> str:
     """Deterministic fallback emotion classifier when the LLM omits [expr:...]."""
     rep = str(reply_text or "").strip().lower()
     usr = str(user_text or "").strip().lower()
-    combined = f"{rep} {usr}"
     if any(w in usr for w in ("tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress", "stressed", "upset", "anxious")) or any(
         w in rep for w in ("koi baat nahi", "i'm here", "take a break", "rest", "chinta mat", "tough", "sorry to hear", "don't worry")
     ):
         return "warm_care"
-    if any(w in rep for w in ("haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "wink", "boom", "mast", "arre wah", "joke", "funny")):
+    if any(w in rep for w in ("laugh", "laughing", "giggle", "grin")):
+        return "super_happy"
+    if any(w in rep for w in ("haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "boom", "mast", "arre wah", "joke", "funny")):
         return "teasing_smirk"
-    if any(w in rep for w in ("whoa", "wow", "no way", "oh!", "arre!", "wait what", "amazing", "awesome")) or (rep.count("!") >= 1 and len(rep) < 90):
+    if any(w in rep for w in ("whoa", "wow", "no way", "oh!", "arre!", "wait what", "shocked", "surprised")):
         return "surprised"
     if any(w in rep for w in ("hmm", "ruko", "ek second", "one sec", "let me think", "sochne do")):
         return "thinking"
     if "?" in rep or any(w in rep for w in ("because", "here's how", "basically", "step ", "means", "dekhte hain", "samjho", "batati hoon", "first,")):
         return "curious_tilt"
-    if any(w in rep for w in ("yay", "great", "glad", "love", "happy", "perfect", "done", "shandar", "badhiya")):
-        return "happy"
-    return "soft_smile"
+    return _infer_sentiment_expr(reply_text, user_text)
 
 
 def _detect_entity_intent(text: str, life: LifeEngine) -> tuple[str, str, bool] | None:
@@ -791,15 +801,53 @@ def _stream_buffered_impl(
     emit: EmitFn,
     on_stream_tok: Callable[[str], None] | None = None,
     on_expr: Callable[[str], None] | None = None,
+    on_inline_expr: Callable[[str], None] | None = None,
     defer_emit: bool = False,
     repeat_penalty: float | None = 1.14,
     num_predict: int | None = None,
 ) -> tuple[Any, str]:
     import inspect
     from assistant.entities.registry import extract_expression_tag
-    state, buf, expr_sent = "pending", [], False
-    def _emit_clean(text: str) -> None:
-        clean = _strip_expr_global(text)
+    state, buf, expr_sent, tag_tail = "pending", [], False, ""
+    def _emit_clean(text: str, *, flush: bool = False) -> None:
+        nonlocal tag_tail
+        raw = tag_tail + text
+        tag_tail = ""
+        if not raw:
+            return
+        if not flush and (pm := _PARTIAL_INLINE_TAG_RE.search(raw)) is not None and len(raw) - pm.start() < 28:
+            tag_tail, raw = raw[pm.start():], raw[:pm.start()]
+        if not raw:
+            return
+        if "[" in raw:
+            from assistant.ui.envelope import _EXPR_FIND_RE
+            pos = 0
+            for m in _EXPR_FIND_RE.finditer(raw):
+                seg = _strip_all_expr_tags(raw[pos:m.start()])
+                if seg:
+                    if not defer_emit:
+                        emit("token", {"text": seg + " " if m.end() < len(raw) else seg})
+                    if on_stream_tok is not None:
+                        on_stream_tok(seg + " " if m.end() < len(raw) else seg)
+                tok = (m.group(1) or m.group(2) or "").strip().lower()
+                if tok and on_inline_expr is not None:
+                    on_inline_expr(_resolve_expr(tok))
+                pos = m.end()
+            tail = _strip_all_expr_tags(raw[pos:])
+            if tail:
+                if pos == 0 and raw[0].isspace():
+                    tail = " " + tail
+                if not raw.rstrip().endswith("]") and raw[-1].isspace():
+                    tail = tail + " "
+                if not defer_emit:
+                    emit("token", {"text": tail})
+                if on_stream_tok is not None:
+                    on_stream_tok(tail)
+            return
+        elif "_" in raw:
+            clean = _strip_expr_global(raw)
+        else:
+            clean = raw
         if not clean:
             return
         if not defer_emit:
@@ -818,17 +866,32 @@ def _stream_buffered_impl(
             state = "json"
         elif s in {"`", "``"}:
             return
-        elif s.startswith("[") or (not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in ("sleepy_", "soft_smile", "warm_care", "curious_tilt", "teasing_smirk", "happy_", "neutral_", "thinking_", "surprised_")))):
-            # Buffer leading [expr:<name>], [<expr>], or bare snake_case expression prefix before streaming.
-            if s.startswith("[") and "]" not in s and len(s) < 28:
+        elif s.startswith("[") or (not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in _EXPR_BUF_PREFIXES))):
+            # Buffer leading stacked [expr:<name>], [tag1][tag2], or bare snake_case expression prefix before streaming.
+            if s.startswith("["):
+                rem = s
+                while rem.startswith("["):
+                    close = rem.find("]")
+                    if close < 0:
+                        if len(rem) < 28:
+                            return
+                        break
+                    rem = rem[close + 1:].lstrip()
+                if rem.startswith("[") and "]" not in rem and len(rem) < 28:
+                    return
+                if not rem and len(s) < 64:
+                    return
+            elif not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in _EXPR_BUF_PREFIXES)):
                 return
-            if (not s.startswith("[")) and not any(ch.isspace() for ch in s) and len(s) < 28 and ("_" in s or any(p.startswith(s.lower()) for p in ("sleepy_", "soft_smile", "warm_care", "curious_tilt", "teasing_smirk", "happy_", "neutral_", "thinking_", "surprised_"))):
-                return
+            inline_expr, _ = _extract_inline_expr(c)
             expr_name, rest = extract_expression_tag(c)
-            if expr_name and not expr_sent:
+            if rest and c[-1].isspace() and not rest[-1].isspace():
+                rest = rest + " "
+            chosen_expr = inline_expr if ("][" in c and inline_expr) else (expr_name or inline_expr)
+            if chosen_expr and not expr_sent:
                 expr_sent = True
                 if on_expr is not None:
-                    on_expr(expr_name)
+                    on_expr(chosen_expr)
             state = "stream"
             buf.clear()
             if rest:
@@ -849,22 +912,26 @@ def _stream_buffered_impl(
         pass
     res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think, **opt_kw)
     if think and res.ok and not res.content.strip():
-        emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf = "pending", []
+        emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf, tag_tail = "pending", [], ""
         res = client.chat_stream(msgs, think=False, on_token=on_tok, **opt_kw)
     if state == "pending" and buf:
         leftover = "".join(buf)
+        inline_expr, _ = _extract_inline_expr(leftover)
         expr_name, rest = extract_expression_tag(leftover)
-        if expr_name and not expr_sent and on_expr is not None:
+        chosen_expr = inline_expr if ("][" in leftover and inline_expr) else (expr_name or inline_expr)
+        if chosen_expr and not expr_sent and on_expr is not None:
             expr_sent = True
-            on_expr(expr_name)
+            on_expr(chosen_expr)
         if rest and not leftover.lstrip().startswith("{"):
             state = "stream"
-            _emit_clean(rest)
+            _emit_clean(rest, flush=True)
         buf.clear()
     elif not expr_sent and res.ok and res.content:
         expr_name, _rest = extract_expression_tag(res.content)
         if expr_name and on_expr is not None:
             on_expr(expr_name)
+    if tag_tail:
+        _emit_clean("", flush=True)
     return res, state
 
 
@@ -1728,21 +1795,23 @@ class UIBridge:
         emit: EmitFn,
         on_stream_tok: Callable[[str], None] | None = None,
         on_expr: Callable[[str], None] | None = None,
+        on_inline_expr: Callable[[str], None] | None = None,
         defer_emit: bool = False,
         repeat_penalty: float | None = 1.14,
         num_predict: int | None = None,
     ) -> tuple[Any, str]:
         return _stream_buffered_impl(
             client, msgs, think, emit,
-            on_stream_tok=on_stream_tok, on_expr=on_expr, defer_emit=defer_emit,
+            on_stream_tok=on_stream_tok, on_expr=on_expr, on_inline_expr=on_inline_expr, defer_emit=defer_emit,
             repeat_penalty=repeat_penalty, num_predict=num_predict,
         )
 
     def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
         expr_map = self.life.entities.load_expressions(entity_id)
-        key = str(expr_name or "neutral").strip().lower()
-        spec = expr_map.get(key) or expr_map.get("neutral") or {"blend": {"neutral": 1.0}, "head_tilt": 0.0}
-        emit("expression", {"name": key, "blend": spec})
+        key = str(expr_name or "soft_smile").strip().lower()
+        canon = _resolve_expr(key)
+        spec = expr_map.get(key) or expr_map.get(canon) or expr_map.get("soft_smile") or expr_map.get("neutral") or {"blend": {"neutral": 1.0}, "head_tilt": 0.0}
+        emit("expression", {"name": key, "recipe": canon, "blend": spec})
 
     def _apply_envelope_meta(self, meta: dict[str, Any], emit: EmitFn, ent_id: str) -> bool:
         """Apply camera, move_place/move_anchor, and expression metadata from TurnEnvelope."""
@@ -2186,12 +2255,35 @@ class UIBridge:
                 mem_blk=mem_blk, learn_part=learn_part, life_part=life_part,
                 vibe_part=vibe_part, style_part=style_part, anti_rep_part=anti_rep_part,
             )
-            turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "")
+            is_showcase = _detect_expr_showcase(effective_msg) or _detect_expr_showcase(message)
+            req_expr = None if is_showcase else (_detect_req_expr(effective_msg) or _detect_req_expr(message))
+            is_unrigged = _detect_unrigged_body(effective_msg) or _detect_unrigged_body(message)
+            req_expr_note = (
+                " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
+                if is_showcase else (
+                    f' Your avatar IS currently displaying the "{req_expr}" facial expression on screen. '
+                    "React playfully in 1 short sentence — never say your face is not animated."
+                    if req_expr else ""
+                )
+            )
+            unrigged_note = (
+                " Do NOT pretend to do this arm/hand action; playfully say hand animations aren't rigged yet in 1 short sentence without repeating earlier closers."
+                if is_unrigged else ""
+            )
+            turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + req_expr_note + unrigged_note
             msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
             expr_emitted = False
-            turn_expr = vibe["expression_hint"]
+            turn_expr = req_expr or vibe["expression_hint"]
+            if is_showcase:
+                expr_emitted = True
+                emit("expression_showcase", {"expressions": list(_SHOWCASE_EXPRS), "step_ms": 1400})
+            elif req_expr:
+                expr_emitted = True
+                self._emit_expression_event(emit, ent_id, req_expr)
             def _on_expr(name: str) -> None:
                 nonlocal expr_emitted, turn_expr
+                if req_expr or is_showcase:
+                    return
                 expr_emitted = True
                 turn_expr = str(name or turn_expr).strip().lower()
                 self._emit_expression_event(emit, ent_id, turn_expr)
@@ -2217,26 +2309,32 @@ class UIBridge:
                         m = meta or {}
                         cues = list(m.get("cues") or [])
                         seg_txt = str(m.get("text") or "")
+                        seg_expr = str(m.get("expression") or "").strip().lower()
                         beats = build_expression_timeline(
-                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=turn_expr,
+                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=seg_expr or turn_expr,
                             expr_map=self.life.entities.load_expressions(ent_id),
                         )
-                        emit("audio_start", {
+                        payload: dict[str, Any] = {
                             "entity_id": ent_id, "duration_ms": int(m.get("duration_ms") or 0),
                             "cues": cues, "visemes": list(m.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "stream": True,
-                        })
+                        }
+                        if seg_expr: payload["expression"] = seg_expr
+                        emit("audio_start", payload)
                 def _pipe_segment(meta: dict[str, Any]) -> None:
                     with pipe_emit_lock:
                         cues = list(meta.get("cues") or [])
                         seg_txt = str(meta.get("text") or "")
+                        seg_expr = str(meta.get("expression") or "").strip().lower()
                         beats = build_expression_timeline(
-                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=turn_expr,
+                            seg_txt, user_text=effective_msg, cues=cues or None, base_expr=seg_expr or turn_expr,
                             expr_map=self.life.entities.load_expressions(ent_id),
                         )
-                        emit("audio_segment", {
+                        payload = {
                             "entity_id": ent_id, "duration_ms": int(meta.get("duration_ms") or 0),
                             "cues": cues, "visemes": list(meta.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "index": int(meta.get("index") or 1),
-                        })
+                        }
+                        if seg_expr: payload["expression"] = seg_expr
+                        emit("audio_segment", payload)
                 pipe_streamer = KokoroSentenceStreamer(
                     voice_cfg, expression=turn_expr,
                     stop_check=lambda: self.is_playback_cancelled(pipe_gen),
@@ -2248,12 +2346,17 @@ class UIBridge:
                 if c_ttft_ms < 0: c_ttft_ms = (time.monotonic() - t_lc) * 1000.0
                 if pipe_streamer is not None:
                     pipe_streamer.feed(_clean_assistant_reply(chunk) if "\n" in chunk else _REPLY_EMOJI_RE.sub("", chunk))
+            def _on_pipe_inline_expr(expr: str) -> None:
+                if pipe_streamer is not None:
+                    pipe_streamer.set_pending_expression(expr)
             chat_think = should_think(effective_msg, mode) and active_ent["kind"] != "pet"
             chat_num_predict = pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
             res, state = self._stream_buffered(
                 client, msgs, chat_think, emit,
                 on_stream_tok=(_on_pipe_tok if use_kokoro_pipe else None),
-                on_expr=_on_expr, defer_emit=want_speak, num_predict=chat_num_predict,
+                on_expr=_on_expr,
+                on_inline_expr=(_on_pipe_inline_expr if use_kokoro_pipe else None),
+                defer_emit=want_speak, num_predict=chat_num_predict,
             )
             c_llm_ms = (time.monotonic() - t_lc) * 1000.0
             if not res.ok:
@@ -2697,7 +2800,22 @@ class UIBridge:
                 anti_rep_v = build_anti_repetition_note(history)
                 anti_q_v = build_anti_question_note(history, effective_v)
                 anti_rep_part_v = f"\n\n{anti_rep_v}" if anti_rep_v else ""
-                voice_turn_expr = vibe_v["expression_hint"]
+                is_showcase_v = _detect_expr_showcase(effective_v) or _detect_expr_showcase(cleaned)
+                req_expr_v = None if is_showcase_v else (_detect_req_expr(effective_v) or _detect_req_expr(cleaned))
+                is_unrigged_v = _detect_unrigged_body(effective_v) or _detect_unrigged_body(cleaned)
+                req_expr_note_v = (
+                    " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
+                    if is_showcase_v else (
+                        f' Your avatar IS currently displaying the "{req_expr_v}" facial expression on screen. '
+                        "React playfully in 1 short sentence — never say your face is not animated."
+                        if req_expr_v else ""
+                    )
+                )
+                unrigged_note_v = (
+                    " Do NOT pretend to do this arm/hand action; playfully say hand animations aren't rigged yet in 1 short sentence without repeating earlier closers."
+                    if is_unrigged_v else ""
+                )
+                voice_turn_expr = req_expr_v or vibe_v["expression_hint"]
                 voice_think = should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet"
                 voice_hint_txt = _VOICE_REPLY_HINT
                 static_sys_v, dynamic_sys_v = build_prompt_parts(
@@ -2705,7 +2823,7 @@ class UIBridge:
                     learn_part=learn_part, life_part=life_part,
                     vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
                 )
-                turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "")
+                turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
                 msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *history, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
                 v_pipe: Any = None
                 v_pipe_audio_sent = False
@@ -2727,26 +2845,32 @@ class UIBridge:
                             m = meta or {}
                             cues = list(m.get("cues") or [])
                             seg_txt = str(m.get("text") or "")
+                            seg_expr = str(m.get("expression") or "").strip().lower()
                             beats = build_expression_timeline(
-                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=voice_turn_expr,
+                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=seg_expr or voice_turn_expr,
                                 expr_map=self.life.entities.load_expressions(ent_id),
                             )
-                            emit("audio_start", {
+                            payload: dict[str, Any] = {
                                 "entity_id": ent_id, "duration_ms": int(m.get("duration_ms") or 0),
                                 "cues": cues, "visemes": list(m.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "stream": True,
-                            })
+                            }
+                            if seg_expr: payload["expression"] = seg_expr
+                            emit("audio_start", payload)
                     def _v_pipe_seg(meta: dict[str, Any]) -> None:
                         with emit_lock:
                             cues = list(meta.get("cues") or [])
                             seg_txt = str(meta.get("text") or "")
+                            seg_expr = str(meta.get("expression") or "").strip().lower()
                             beats = build_expression_timeline(
-                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=voice_turn_expr,
+                                seg_txt, user_text=cleaned, cues=cues or None, base_expr=seg_expr or voice_turn_expr,
                                 expr_map=self.life.entities.load_expressions(ent_id),
                             )
-                            emit("audio_segment", {
+                            payload = {
                                 "entity_id": ent_id, "duration_ms": int(meta.get("duration_ms") or 0),
                                 "cues": cues, "visemes": list(meta.get("visemes") or []), "expression_beats": beats, "text": seg_txt, "index": int(meta.get("index") or 1),
-                            })
+                            }
+                            if seg_expr: payload["expression"] = seg_expr
+                            emit("audio_segment", payload)
                     v_pipe = KokoroSentenceStreamer(
                         voice_cfg, expression=voice_turn_expr,
                         stop_check=lambda: self.is_playback_cancelled(v_gen),
@@ -2759,8 +2883,16 @@ class UIBridge:
                         on_audio_start=on_audio, on_mouth=_emit_mouth, pre_wait=_wait_filler,
                     )
                 expr_emitted_v = False
+                if is_showcase_v:
+                    expr_emitted_v = True
+                    _safe_emit("expression_showcase", {"expressions": list(_SHOWCASE_EXPRS), "step_ms": 1400})
+                elif req_expr_v:
+                    expr_emitted_v = True
+                    self._emit_expression_event(_safe_emit, ent_id, req_expr_v)
                 def _on_expr_v(name: str) -> None:
                     nonlocal expr_emitted_v, voice_turn_expr
+                    if req_expr_v or is_showcase_v:
+                        return
                     expr_emitted_v = True
                     voice_turn_expr = str(name or voice_turn_expr).strip().lower()
                     self._emit_expression_event(_safe_emit, ent_id, voice_turn_expr)
@@ -2771,12 +2903,16 @@ class UIBridge:
                         v_pipe.feed(_REPLY_EMOJI_RE.sub("", chunk))
                     elif live_speaker is not None:
                         live_speaker.feed(chunk)
+                def _on_v_inline_expr(expr: str) -> None:
+                    if v_pipe is not None:
+                        v_pipe.set_pending_expression(expr)
                 try:
                     voice_num_predict = pick_num_predict(effective_v, default_predict=self.cfg.num_predict, think=voice_think)
                     res, state = self._stream_buffered(
                         client, msgs, voice_think, _safe_emit,
                         on_stream_tok=(_on_v_tok if (v_pipe is not None or live_speaker is not None) else None),
                         on_expr=_on_expr_v,
+                        on_inline_expr=(_on_v_inline_expr if v_pipe is not None else None),
                         defer_emit=is_edge_batch and (live_speaker is None),
                         num_predict=voice_num_predict,
                     )

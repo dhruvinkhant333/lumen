@@ -12,7 +12,22 @@ const ACTIVE_FRAME_MS = 1000 / 60;
 const GAZE_HOLD_MS = 3200;
 const WALK_SPEED = 1.1;
 const EXPR_KEYS = ["neutral", "happy", "angry", "sad", "relaxed", "surprised", "lookUp", "lookDown", "lookLeft", "lookRight"];
+const VIS_KEYS = ["aa", "ih", "ou", "ee", "oh"];
 const VRM0_MAP = { happy: "joy", sad: "sorrow", relaxed: "fun", angry: "angry", surprised: "surprised", neutral: "neutral" };
+const EXPR_ALIASES = {
+  teasing_smirk: "smug", smirk: "smug", teasing: "smug",
+  curious_tilt: "confused", curious: "confused",
+  blush: "shy", blushing: "shy", embarrassed: "shy",
+  unimpressed: "annoyed", irritated: "annoyed",
+  shocked: "surprised", wow: "surprised",
+  joyful: "super_happy", excited: "super_happy", thrilled: "super_happy",
+  tired: "sleepy", flat: "deadpan", blank: "deadpan",
+  care: "warm_care", caring: "warm_care", warm: "warm_care",
+  smile: "soft_smile", winking: "wink",
+};
+const DECAY_MOODS = new Set(["happy", "super_happy", "surprised", "angry", "annoyed", "wink", "pout", "smug", "sad", "deadpan", "sleepy", "shy", "eyes_closed"]);
+const RELAX_AFTER_SPEECH_MS = 5000;
+const RELAX_AFTER_IDLE_MS = 7000;
 const ROOM_CAM = { camZMul: 4.55, focusRatio: 0.64 };
 const CLOSEUP_CAM = { camZMul: 0.90, focusRatio: 0.80 };
 const PORTRAIT_CAM = { camZMul: 1.24, focusRatio: 0.83, xOffset: 0.33 };
@@ -62,19 +77,11 @@ function applyAnimeCelStyle(root) {
   });
 }
 
-function boostBlend(rawBlend) {
-  const out = {}; let maxVal = 0;
+function clampBlend(rawBlend) {
+  const out = {};
   for (const [k, v] of Object.entries(rawBlend || {})) {
     if (typeof v !== "number") continue;
-    const c = Math.max(0, Math.min(1, v));
-    out[k] = c;
-    if (k !== "neutral" && c > maxVal) maxVal = c;
-  }
-  if (maxVal > 0.05 && maxVal < 0.62) {
-    const scale = Math.min(1.85, 0.72 / maxVal);
-    for (const k of Object.keys(out)) {
-      if (k !== "neutral" && out[k] > 0.05) out[k] = Math.min(0.85, out[k] * scale);
-    }
+    out[k] = Math.max(0, Math.min(1, v));
   }
   return out;
 }
@@ -89,8 +96,16 @@ export class VRMStage {
     this._stageMode = "portrait"; this._lastLife = null;
     this._expressions = {};
     this._motion = new VRMMotionController();
-    this._curBlend = { neutral: 1.0 }; this._targetBlend = { happy: 0.55, relaxed: 0.35 };
-    this._targetTilt = 0.03; this._curTilt = 0;
+    this._curBlend = { neutral: 1.0 }; this._targetBlend = { relaxed: 0.52, happy: 0.20 };
+    this._exprName = "soft_smile"; this._exprCanon = "soft_smile"; this._exprSetAt = performance.now();
+    this._lastSpeakEndMs = 0; this._wasVoicedTurn = false;
+    this._showcaseTimers = [];
+    this._targetTilt = 0.04; this._curTilt = 0;
+    this._exprHeadTarget = { pitch: 0.01, yaw: 0, tilt: 0.04 }; this._exprHeadCur = { pitch: 0, yaw: 0, tilt: 0 };
+    this._exprEyeTarget = { x: 0, y: 0 }; this._exprEyeCur = { x: 0, y: 0 };
+    this._bounceTarget = 0; this._bounceCur = 0;
+    this._idleMouthTarget = {};
+    this._curBlink = 0; this._curBlinkLeft = 0; this._curBlinkRight = 0;
     this._state = "IDLE"; this._mouthTarget = 0; this._mouthCur = 0; this._userTyping = false;
     this._visemes = []; this._visemeStartMs = 0; this._visemeCur = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
     this._saccadeT = 0; this._saccadeX = 0; this._saccadeY = 0;
@@ -433,13 +448,18 @@ export class VRMStage {
   }
 
   setState(next) {
+    const prev = this._state;
     this._state = String(next || "IDLE").toUpperCase();
     this._motion.setState(this._state);
+    if (prev === "SPEAKING" && this._state !== "SPEAKING") {
+      this._lastSpeakEndMs = performance.now();
+      this._wasVoicedTurn = true;
+    }
     if (this._state === "SPEAKING" || this._state === "LISTENING") {
       this._gazeUserUntil = performance.now() + GAZE_HOLD_MS;
     } else if (this._state === "THINKING") {
       this.setExpression("thinking", undefined, { react: false });
-    } else if (this._state === "IDLE" && this._targetBlend === this._expressions.thinking?.blend) {
+    } else if (this._state === "IDLE" && this._exprCanon === "thinking") {
       this.setExpression("soft_smile", undefined, { react: false });
     }
   }
@@ -570,9 +590,15 @@ export class VRMStage {
   }
 
   setAudioLevel(level) {
+    const prev = this._mouthTarget;
     this._mouthTarget = Math.max(0, Math.min(1, Number(level) || 0));
-    if (this._mouthTarget > 0.04) this._idleSince = performance.now();
-    else if (this._mouthTarget === 0 && this._state !== "SPEAKING") this._visemes = [];
+    if (this._mouthTarget > 0.04) {
+      this._idleSince = performance.now();
+      this._wasVoicedTurn = true;
+    } else if (prev > 0.04 && this._mouthTarget <= 0.04) {
+      this._lastSpeakEndMs = performance.now();
+    }
+    if (this._mouthTarget === 0 && this._state !== "SPEAKING") this._visemes = [];
   }
   setVisemes(visemes) {
     this._visemes = Array.isArray(visemes) ? visemes.slice() : [];
@@ -588,13 +614,49 @@ export class VRMStage {
     if (this._motion.setUserTyping) this._motion.setUserTyping(this._userTyping);
   }
 
+  cancelShowcase() {
+    for (const id of this._showcaseTimers) clearTimeout(id);
+    this._showcaseTimers = [];
+  }
+
+  playExpressionShowcase(expressions, stepMs = 1400) {
+    this.cancelShowcase();
+    const list = Array.isArray(expressions) ? expressions.filter(Boolean) : [];
+    const step = Math.max(400, Number(stepMs) || 1400);
+    list.forEach((expr, idx) => {
+      if (idx === 0) {
+        this.setExpression(expr, undefined, { react: true, showcase: true });
+      } else {
+        const tid = setTimeout(() => {
+          if (!this._disposed) this.setExpression(expr, undefined, { react: true, showcase: true });
+        }, idx * step);
+        this._showcaseTimers.push(tid);
+      }
+    });
+  }
+
   setExpression(name, spec, opts = {}) {
+    if (!opts.showcase && !opts.decayed) this.cancelShowcase();
     const key = String(name || "soft_smile").toLowerCase();
-    const entry = spec && typeof spec === "object" ? spec : (this._expressions[key] || this._expressions.soft_smile || this._expressions.neutral || { blend: { happy: 0.45, relaxed: 0.35 }, head_tilt: 0.04 });
+    const canon = EXPR_ALIASES[key] || key;
+    const entry = spec && typeof spec === "object"
+      ? spec
+      : (this._expressions[key] || this._expressions[canon] || this._expressions.soft_smile || this._expressions.neutral || { blend: { relaxed: 0.52, happy: 0.20 }, head: { pitch: 0.01, yaw: 0, tilt: 0.04 }, eye: { x: 0, y: 0 }, head_tilt: 0.04 });
     const blend = entry.blend && typeof entry.blend === "object" ? entry.blend : entry;
-    this._targetBlend = boostBlend(blend);
-    this._targetTilt = typeof entry.head_tilt === "number" ? entry.head_tilt : 0;
-    if (opts.react !== false && key !== "thinking") this.triggerReaction(3000);
+    this._exprName = key;
+    this._exprCanon = canon;
+    this._targetBlend = clampBlend(blend);
+    const hd = entry.head && typeof entry.head === "object" ? entry.head : {};
+    const tilt = typeof hd.tilt === "number" ? hd.tilt : (typeof entry.head_tilt === "number" ? entry.head_tilt : 0);
+    this._exprHeadTarget = { pitch: Number(hd.pitch) || 0, yaw: Number(hd.yaw) || 0, tilt };
+    this._targetTilt = tilt;
+    const ey = entry.eye && typeof entry.eye === "object" ? entry.eye : {};
+    this._exprEyeTarget = { x: Number(ey.x) || 0, y: Number(ey.y) || 0 };
+    this._idleMouthTarget = entry.idleMouth && typeof entry.idleMouth === "object" ? clampBlend(entry.idleMouth) : {};
+    this._bounceTarget = typeof entry.bounce === "number" ? Math.max(0, Math.min(0.08, entry.bounce)) : 0;
+    this._exprSetAt = performance.now();
+    if (!opts.decayed) this._wasVoicedTurn = false;
+    if (opts.react !== false && canon !== "thinking") this.triggerReaction(3000);
   }
 
   _setExprCompat(em, name, val) {
@@ -757,14 +819,32 @@ export class VRMStage {
       if (this._rimLight) this._rimLight.intensity = lerp(this._rimLight.intensity, 0.24, sk);
     }
 
-    const lookAtUser = this._state !== "THINKING" && (isClose || this.isPortrait() || this._state === "LISTENING" || this._state === "SPEAKING" || this._userTyping || performance.now() < this._gazeUserUntil);
-    this._curTilt = lerp(this._curTilt, this._targetTilt, springK(6.8, dt));
-    this._motion.setHeadTilt(this._curTilt);
+    const nowMs = performance.now();
+    if (DECAY_MOODS.has(this._exprCanon) && this._state !== "SPEAKING" && this._mouthTarget < 0.05 && this._mouthCur < 0.05) {
+      const refMs = this._wasVoicedTurn ? this._lastSpeakEndMs : this._exprSetAt;
+      const relaxWaitMs = this._wasVoicedTurn ? RELAX_AFTER_SPEECH_MS : RELAX_AFTER_IDLE_MS;
+      if (refMs > 0 && nowMs - refMs >= relaxWaitMs) {
+        this.setExpression("soft_smile", undefined, { react: false, decayed: true });
+      }
+    }
+
+    const lookAtUser = this._state !== "THINKING" && (isClose || this.isPortrait() || this._state === "LISTENING" || this._state === "SPEAKING" || this._userTyping || nowMs < this._gazeUserUntil);
+    const hk = springK(6.8, dt);
+    this._curTilt = lerp(this._curTilt, this._targetTilt, hk);
+    this._exprHeadCur.pitch = lerp(this._exprHeadCur.pitch, this._exprHeadTarget.pitch, hk);
+    this._exprHeadCur.yaw = lerp(this._exprHeadCur.yaw, this._exprHeadTarget.yaw, hk);
+    this._exprHeadCur.tilt = lerp(this._exprHeadCur.tilt, this._exprHeadTarget.tilt, hk);
+    this._bounceCur = lerp(this._bounceCur, this._bounceTarget, hk);
+    if (this._motion.setHeadOffset) this._motion.setHeadOffset(this._exprHeadCur.pitch, this._exprHeadCur.yaw, this._exprHeadCur.tilt, this._bounceCur);
+    else this._motion.setHeadTilt(this._curTilt);
     this._motion.setMouthLevel(this._mouthCur);
     if (this._motion.setCloseup) this._motion.setCloseup(isClose);
     if (this._motion.setLookAtUser) this._motion.setLookAtUser(lookAtUser);
     this._motion.update(vrm, dt);
 
+    const eyk = springK(6.5, dt);
+    this._exprEyeCur.x = lerp(this._exprEyeCur.x, this._exprEyeTarget.x, eyk);
+    this._exprEyeCur.y = lerp(this._exprEyeCur.y, this._exprEyeTarget.y, eyk);
     if (this._lookObj) {
       if (this._state === "THINKING") {
         this._idleYaw = lerp(this._idleYaw, -0.32 + Math.sin(this._t * 0.9) * 0.10, springK(4.2, dt));
@@ -787,10 +867,12 @@ export class VRMStage {
         this._idleYaw = briefUserGlance ? (Math.random() - 0.5) * 0.18 : act.yaw + (Math.random() - 0.5) * 0.28;
         this._idlePitch = briefUserGlance ? 0.02 : act.pitch + (Math.random() - 0.5) * 0.12;
       }
+      const gazeYaw = this._idleYaw + this._exprEyeCur.x;
+      const gazePitch = this._idlePitch + this._exprEyeCur.y;
       if (this.isModeB()) {
-        this._lookTarget.set(this._camera.position.x + this._idleYaw, this._camera.position.y + this._idlePitch - 0.2, this._camera.position.z);
+        this._lookTarget.set(this._camera.position.x + gazeYaw, this._camera.position.y + gazePitch - 0.2, this._camera.position.z);
       } else {
-        this._lookTarget.set(worldX + this._idleYaw, this._camY + this._idlePitch, this._camZ + 0.5);
+        this._lookTarget.set(worldX + gazeYaw, this._camY + gazePitch, this._camZ + 0.5);
       }
       this._lookObj.position.lerp(this._lookTarget, springK(3.2, dt));
     }
@@ -806,32 +888,44 @@ export class VRMStage {
         let tgt = Number(this._targetBlend[name] || 0);
         const vocalGain = this.isPortrait() ? 1.45 : 1.0;
         if (this._state === "THINKING" && name === "lookUp") tgt = Math.max(tgt, 0.28 + Math.sin(this._t * 1.1) * 0.06);
-        if (this._state === "THINKING" && name === "surprised") tgt = Math.max(tgt, 0.12);
-        if (m > 0.12 && name === "happy") tgt = Math.min(0.92, tgt + m * 0.16 * vocalGain);
-        if (m > 0.28 && name === "surprised") tgt = Math.min(0.74, tgt + (m - 0.26) * 0.30 * vocalGain);
+        if (m > 0.12 && name === "happy") tgt = Math.min(0.92, tgt + m * 0.14 * vocalGain);
         this._curBlend[name] = lerp(Number(this._curBlend[name] || 0), tgt, ek);
         this._setExprCompat(em, name, this._curBlend[name]);
       }
-      let blinkVal = Number(this._targetBlend.blink || 0);
-      if (this._t >= this._nextBlink && this._blinkT < 0) {
-        this._blinkT = 0; this._doubleBlink = Math.random() < 0.22;
-        this._nextBlink = this._t + 2.6 + Math.random() * 3.4;
-      }
-      if (this._blinkT >= 0) {
-        this._blinkT += dt;
-        const dur = this._doubleBlink ? 0.34 : 0.16;
-        if (this._blinkT >= dur) { this._blinkT = -1; this._doubleBlink = false; }
-        else if (!this._doubleBlink) blinkVal = Math.max(blinkVal, Math.sin((this._blinkT / 0.16) * Math.PI));
-        else {
-          const p = this._blinkT < 0.14 ? this._blinkT / 0.14 : (this._blinkT > 0.20 ? (this._blinkT - 0.20) / 0.14 : 0);
-          blinkVal = Math.max(blinkVal, p > 0 ? Math.sin(Math.min(1, p) * Math.PI) : 0);
+      const baseBlink = Number(this._targetBlend.blink || 0);
+      const tgtBlinkL = Number(this._targetBlend.blinkLeft || 0);
+      const tgtBlinkR = Number(this._targetBlend.blinkRight || 0);
+      const pauseAutoBlink = this._exprCanon === "wink" || baseBlink > 0.5 || tgtBlinkL > 0.25 || tgtBlinkR > 0.25;
+      let blinkTarget = baseBlink;
+      if (pauseAutoBlink) {
+        this._blinkT = -1; this._doubleBlink = false;
+      } else {
+        if (this._t >= this._nextBlink && this._blinkT < 0) {
+          this._blinkT = 0; this._doubleBlink = Math.random() < 0.22;
+          this._nextBlink = this._t + 2.6 + Math.random() * 3.4;
+        }
+        if (this._blinkT >= 0) {
+          this._blinkT += dt;
+          const dur = this._doubleBlink ? 0.34 : 0.16;
+          if (this._blinkT >= dur) { this._blinkT = -1; this._doubleBlink = false; }
+          else if (!this._doubleBlink) blinkTarget = Math.max(blinkTarget, Math.sin((this._blinkT / 0.16) * Math.PI));
+          else {
+            const p = this._blinkT < 0.14 ? this._blinkT / 0.14 : (this._blinkT > 0.20 ? (this._blinkT - 0.20) / 0.14 : 0);
+            blinkTarget = Math.max(blinkTarget, p > 0 ? Math.sin(Math.min(1, p) * Math.PI) : 0);
+          }
         }
       }
-      try { em.setValue("blink", blinkVal); } catch (_e) {}
-      const visKeys = ["aa", "ih", "ou", "ee", "oh"];
+      const bk = this._blinkT >= 0 ? 1.0 : ek;
+      this._curBlink = lerp(this._curBlink, blinkTarget, bk);
+      this._curBlinkLeft = lerp(this._curBlinkLeft, tgtBlinkL, ek);
+      this._curBlinkRight = lerp(this._curBlinkRight, tgtBlinkR, ek);
+      try { em.setValue("blink", this._curBlink); } catch (_e) {}
+      try { em.setValue("blinkLeft", this._curBlinkLeft); } catch (_e) {}
+      try { em.setValue("blinkRight", this._curBlinkRight); } catch (_e) {}
       const visTargets = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+      const mouthOpen = this._mouthCur;
       if (this._visemes.length > 0 && (this._state === "SPEAKING" || m > 0.02)) {
-        const elMs = performance.now() - this._visemeStartMs;
+        const elMs = nowMs - this._visemeStartMs;
         let activeV = null;
         for (let i = 0; i < this._visemes.length; i++) {
           if (Number(this._visemes[i].t) <= elMs) activeV = this._visemes[i];
@@ -842,14 +936,18 @@ export class VRMStage {
           const energy = m > 0.04 ? (0.45 + m * 0.55) : 0.65;
           if (activeV.v in visTargets) visTargets[activeV.v] = Math.min(1, w * energy);
         }
-      } else {
+      } else if (mouthOpen >= 0.05) {
         const active = m > 0.08;
         visTargets.aa = active ? m * (0.72 + 0.26 * Math.sin(this._t * 16.5)) : m * 0.5;
         visTargets.oh = active ? m * Math.max(0, Math.sin(this._t * 11.2 + 1.1)) * 0.52 : 0;
         visTargets.ih = active ? m * Math.max(0, Math.cos(this._t * 13.4)) * 0.38 : 0;
+      } else {
+        for (const vn of VIS_KEYS) {
+          visTargets[vn] = Number(this._idleMouthTarget[vn] || 0);
+        }
       }
-      const vk = springK(18.0, dt);
-      for (const vn of visKeys) {
+      const vk = springK(mouthOpen >= 0.05 ? 18.0 : 8.5, dt);
+      for (const vn of VIS_KEYS) {
         this._visemeCur[vn] = lerp(this._visemeCur[vn] || 0, visTargets[vn], vk);
         try { em.setValue(vn, this._visemeCur[vn]); } catch (_e) {}
       }
@@ -866,6 +964,7 @@ export class VRMStage {
 
   destroy() {
     this._disposed = true;
+    this.cancelShowcase();
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
     this._renderMode = "2d"; this._editMode = false; this._pinMode = false; this._syncPointerEvents();
     window.removeEventListener("resize", this._onResize);
