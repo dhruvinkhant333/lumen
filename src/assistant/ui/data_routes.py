@@ -1,0 +1,764 @@
+"""Data, world, apps, settings, memory, learning, feedback, filler, and status helpers."""
+
+from __future__ import annotations
+
+import copy, importlib.util, json, os, re, shutil, sqlite3, subprocess, sys, threading, time
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Callable
+
+from assistant.config import Config
+from assistant.knowledge.index import should_query_knowledge
+from assistant.life.engine import LifeEngine, resolve_anchor_alias
+from assistant.memory.hints import detect_memory_candidate
+from assistant.memory.learning import build_learning_context, consolidate_session
+from assistant.memory.store import MemoryStore
+from assistant.models.ollama_client import OllamaClient
+
+_AVATAR_EXTS = (".png", ".jpg", ".webp")
+_SCENE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+EmitFn = Callable[[str, dict[str, Any]], None]
+
+
+def _cfg_with(cfg: Config, **overrides: Any) -> Config:
+    clone = copy.copy(cfg)
+    for key, val in overrides.items():
+        object.__setattr__(clone, key, val)
+    return clone
+
+
+def _resolve_tts_provider(cfg: Config, active_lang: str = "en", *, kokoro_ok: bool | None = None) -> str:
+    from assistant.ui.voice_pipeline import resolve_tts_provider
+    return resolve_tts_provider(cfg, active_lang, kokoro_ok=kokoro_ok)
+
+
+def _entity_voice_cfg(cfg: Config, entity: dict[str, Any]) -> tuple[Config, bool]:
+    from assistant.ui.voice_pipeline import _entity_voice_cfg as _evc
+    return _evc(cfg, entity)
+
+
+def _resolve_reply_language(user_text: str, requested_lang: str = "en", detected_stt_lang: str | None = None) -> str:
+    return "en"
+
+
+def _ensure_scenes_dir(self) -> None:
+    scenes_dir = self.cfg.data_dir / "scenes"
+    try:
+        scenes_dir.mkdir(parents=True, exist_ok=True)
+        if not any(scenes_dir.iterdir()):
+            (scenes_dir / "README.txt").write_text(
+                "Drop custom local images here (no external URLs needed):\n"
+                "- Multi-world folders (recommended):\n"
+                "    data/scenes/home/bg.jpg      (optional fg.png rendered in front of Aria)\n"
+                "    data/scenes/garden/bg.jpg    (optional fg.png, optional scene.json)\n"
+                "    data/scenes/beach/bg.jpg     (optional fg.png, optional scene.json)\n"
+                "    data/scenes/lab/bg.jpg       (optional fg.png, optional scene.json)\n"
+                "    data/scenes/<custom>/bg.jpg  (auto-discovered custom place!)\n"
+                "- Legacy flat files (still supported for Home):\n"
+                "    room.jpg / room.png / room.webp, or time-slot/scene_id images\n"
+                "- Optional companion sprite (per-place folder or root scenes/):\n"
+                "    aria.png / aria.webp, or aria_<posture>.png / aria_<state>.png\n",
+                encoding="utf-8",
+            )
+    except OSError:
+        pass
+
+def warm_fillers(self) -> None:
+    """Warm pre-cached filler PCM files quietly in the background (edge provider only)."""
+    if not self.thinking_fillers:
+        return
+    ent = self.active_entity()
+    vc, skip_tts = _entity_voice_cfg(self.cfg, ent)
+    if skip_tts or (vc.voice_provider or "").strip().lower() != "edge":
+        return
+    from assistant.voice.fillers import warm_filler_cache_async
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        rows = memory.list_fillers(entity_id=ent["id"], status="active", limit=100)
+    finally:
+        memory.close()
+    warm_filler_cache_async(rows, vc.voice_model, rate=vc.voice_rate, cache_dir=self.cfg.data_dir / "voice_cache" / "fillers")
+
+def list_fillers(self, entity_id: str | None = None, lang: str | None = None) -> list[dict[str, Any]]:
+    if not self.cfg.memory_db_path.is_file():
+        return []
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        return memory.list_fillers(entity_id=entity_id, lang=lang, status="active", limit=100)
+    finally:
+        memory.close()
+
+def delete_filler(self, filler_id: int) -> dict[str, Any]:
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        reg, _cli = self._runtime(memory)
+        self.set_state("EXECUTING")
+        return self._exec_tool(reg, "delete_filler", {"id": filler_id})
+    finally:
+        memory.close()
+        self.set_state("IDLE")
+
+def save_style_feedback(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    action = str(body.get("action") or "upvote").strip().lower()
+    if action not in {"upvote", "downvote", "edit"}:
+        return 400, {"ok": False, "error": "action must be 'upvote', 'downvote', or 'edit'."}
+    user_text = str(body.get("user_text") or "").strip()
+    original_reply = str(body.get("assistant_reply") or "").strip()
+    edited_reply = str(body.get("edited_reply") or "").strip()
+    if action == "edit":
+        if not edited_reply:
+            return 400, {"ok": False, "error": "edited_reply is required for edit action."}
+        final_reply = edited_reply
+        rejected_reply = original_reply if original_reply != edited_reply else ""
+    elif action == "downvote":
+        final_reply = original_reply
+        rejected_reply = original_reply
+    else:
+        final_reply = original_reply
+        rejected_reply = ""
+    if not user_text or not final_reply:
+        return 400, {"ok": False, "error": "user_text and reply are required."}
+    ent_id = str(body.get("entity_id") or self.active_entity()["id"]).strip().lower() or "aria"
+    raw_lang = str(body.get("lang") or "").strip().lower()
+    lang = "en"
+    vibe = str(body.get("vibe") or "").strip().lower()
+    category = str(body.get("category") or "").strip().lower() or None
+    split = str(body.get("split") or "train").strip().lower()
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        row = memory.add_style_exemplar(
+            ent_id,
+            user_text,
+            final_reply,
+            lang=lang,
+            vibe=vibe,
+            source=action,
+            rejected_reply=rejected_reply,
+            rating=action,
+            category=category,
+            split=split,
+        )
+        return 200, {"ok": True, "exemplar": row}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    finally:
+        memory.close()
+
+def list_style_exemplars(self, entity_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    if not self.cfg.memory_db_path.is_file():
+        return []
+    eid = (entity_id or self.active_entity()["id"]).strip().lower() or "aria"
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        return memory.list_style_exemplars(entity_id=eid, limit=limit)
+    finally:
+        memory.close()
+
+def delete_style_exemplar(self, exemplar_id: int) -> dict[str, Any]:
+    if not self.cfg.memory_db_path.is_file():
+        return {"ok": False, "deleted": False}
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        ok = memory.delete_style_exemplar(exemplar_id)
+        return {"ok": ok, "deleted": ok, "id": exemplar_id}
+    finally:
+        memory.close()
+
+def _format_style_exemplars(memory: MemoryStore, query_text: str, entity_id: str, lang: str, limit: int = 3) -> str:
+    try:
+        rows = memory.search_style_exemplars(query_text, entity_id=entity_id, lang=lang, limit=limit)
+    except Exception:
+        return ""
+    if not rows:
+        return ""
+    lines = ["\n\nStyle examples (Match this natural tone and cadence — never copy replies word-for-word.):"]
+    for r in rows[:limit]:
+        u = " ".join(str(r.get("user_text") or "").split())[:180]
+        a = " ".join(str(r.get("assistant_reply") or "").split())[:260]
+        if u and a:
+            lines.append(f"User: {u}\nAria: {a}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+def _on_filler_learned(self, row: dict[str, Any]) -> None:
+    ent = self.active_entity()
+    vc, skip_tts = _entity_voice_cfg(self.cfg, ent)
+    if skip_tts or (vc.voice_provider or "").strip().lower() != "edge":
+        return
+    from assistant.voice.fillers import warm_filler_cache_async
+    warm_filler_cache_async([row], vc.voice_model, rate=vc.voice_rate, cache_dir=self.cfg.data_dir / "voice_cache" / "fillers")
+
+def _consolidate_async(self, session_id: str) -> None:
+    if not session_id:
+        return
+    db_path = self.cfg.memory_db_path
+    ent = self.active_entity()
+    def _worker() -> None:
+        if not db_path.is_file():
+            return
+        mem = MemoryStore(db_path)
+        try:
+            cli = self._client_override or OllamaClient(
+                self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+                self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+            )
+            consolidate_session(mem, cli, session_id, entity_id=ent["id"], entity_kind=ent["kind"], on_filler_learned=self._on_filler_learned)
+        except Exception as exc:
+            print(f"[learning] consolidation skipped: {exc}", file=sys.stderr, flush=True)
+        finally:
+            mem.close()
+    threading.Thread(target=_worker, name="session-reflect", daemon=True).start()
+
+def get_learning(self) -> dict[str, Any]:
+    if not self.cfg.memory_db_path.is_file():
+        return {"episodes": [], "lessons": []}
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        return {
+            "episodes": memory.recent_episodes(limit=10),
+            "lessons": memory.list_lessons(status="active", limit=30),
+        }
+    finally:
+        memory.close()
+
+def reflect_current_session(self) -> dict[str, Any]:
+    sid = self._current_session_id()
+    if not self.cfg.memory_db_path.is_file():
+        return {"status": "skipped", "reason": "no_history"}
+    ent = self.active_entity()
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        cli = self._client_override or OllamaClient(
+            self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+            self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+        )
+        return consolidate_session(memory, cli, sid, entity_id=ent["id"], entity_kind=ent["kind"], on_filler_learned=self._on_filler_learned)
+    finally:
+        memory.close()
+
+def delete_lesson(self, lesson_id: int) -> dict[str, Any]:
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        reg, _cli = self._runtime(memory)
+        self.set_state("EXECUTING")
+        return self._exec_tool(reg, "delete_lesson", {"id": lesson_id})
+    finally:
+        memory.close()
+        self.set_state("IDLE")
+
+def life_snapshot(self) -> dict[str, Any]:
+    with self.lock:
+        st = self.state
+    return self.life.snapshot(st.lower())
+
+def get_history(self, limit: int = 24) -> dict[str, Any]:
+    sid = self._current_session_id()
+    if not self.cfg.memory_db_path.is_file():
+        return {"session_id": sid, "messages": []}
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        return {"session_id": sid, "messages": memory.recent_chat_messages(session_id=sid, limit=limit)}
+    finally:
+        memory.close()
+
+def save_memory(self, category: str, content: str) -> dict[str, Any]:
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        reg, _cli = self._runtime(memory)
+        self.set_state("EXECUTING")
+        return self._exec_tool(reg, "save_memory", {"category": category, "content": content})
+    finally:
+        memory.close()
+        self.set_state("IDLE")
+
+def delete_memory(self, memory_id: int) -> dict[str, Any]:
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try:
+        reg, _cli = self._runtime(memory)
+        self.set_state("EXECUTING")
+        return self._exec_tool(reg, "delete_memory", {"id": memory_id})
+    finally:
+        memory.close()
+        self.set_state("IDLE")
+
+def _maybe_emit_hint(memory: MemoryStore, user_text: str, emit: EmitFn) -> None:
+    cand = detect_memory_candidate(user_text)
+    if cand is not None and not memory.has_memory_verbatim(cand[1]):
+        emit("memory_hint", {"category": cand[0], "content": cand[1]})
+
+def kb_count(self) -> int:
+    if not self.cfg.knowledge_db_path.is_file(): return 0
+    try:
+        with closing(sqlite3.connect(f"file:{self.cfg.knowledge_db_path}?mode=ro", uri=True)) as conn:
+            return int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
+    except sqlite3.Error: return 0
+
+def list_memories(self) -> list[dict[str, Any]]:
+    if not self.cfg.memory_db_path.is_file(): return []
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try: return [{"id": m["id"], "category": m["category"], "content": m["content"]} for m in memory.list_memories()]
+    finally: memory.close()
+
+def list_reminders(self) -> list[dict[str, Any]]:
+    if not self.cfg.memory_db_path.is_file(): return []
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try: return memory.list_reminders(include_done=False)
+    finally: memory.close()
+
+def avatar_file(self) -> Path | None:
+    base = self.cfg.data_dir.resolve()
+    for ext in _AVATAR_EXTS:
+        cand = (self.cfg.data_dir / f"avatar{ext}").resolve()
+        if cand.is_relative_to(base) and cand.is_file(): return cand
+    return None
+
+def list_scenes(self) -> list[str]:
+    scenes_dir = self.cfg.data_dir / "scenes"
+    if not scenes_dir.is_dir():
+        return []
+    return sorted(
+        p.name for p in scenes_dir.iterdir()
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _SCENE_EXTS
+    )
+
+def scene_file(self, filename: str) -> tuple[int, Path | None]:
+    raw = str(filename or "")
+    if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+        return 400, None
+    if Path(raw).suffix.lower() not in _SCENE_EXTS:
+        return 400, None
+    scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+    target = (scenes_dir / raw).resolve()
+    if not target.is_relative_to(scenes_dir):
+        return 400, None
+    if not target.is_file():
+        return 404, None
+    return 200, target
+
+def scene_place_file(self, place: str, filename: str) -> tuple[int, Path | None]:
+    for seg in (place, filename):
+        raw = str(seg or "")
+        if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+            return 400, None
+    if Path(filename).suffix.lower() not in _SCENE_EXTS:
+        return 400, None
+    scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+    target = (scenes_dir / place / filename).resolve()
+    if not target.is_relative_to(scenes_dir):
+        return 400, None
+    if not target.is_file():
+        return 404, None
+    return 200, target
+
+def _maybe_auto_scan_new_places(self, payload: dict[str, Any]) -> None:
+    from assistant.life.vision import scan_scene_image
+    for p in payload.get("places") or []:
+        if not p.get("custom") or p.get("has_scene_json"):
+            continue
+        pid = str(p.get("id") or "")
+        if not pid:
+            continue
+        with self._scan_lock:
+            if pid in self._scan_attempted:
+                continue
+            self._scan_attempted.add(pid)
+        bg = self.life.place_bg_file(pid)
+        if bg is None:
+            continue
+        def _scan_worker(img_path: Path = bg, place_key: str = pid) -> None:
+            cli = self._client_override or OllamaClient(
+                self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+                self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+            )
+            try:
+                scan_scene_image(img_path, place_key, cli, force=False)
+            except Exception as exc:
+                print(f"[vision] auto-scan skipped for {place_key}: {exc}", file=sys.stderr, flush=True)
+        threading.Thread(target=_scan_worker, name=f"scan-{pid}", daemon=True).start()
+
+def _persist_life_override(self, updates: dict[str, Any]) -> None:
+    override_path = self.cfg.data_dir / "companion.json"
+    existing: dict[str, Any] = {}
+    if override_path.is_file():
+        try:
+            loaded = json.loads(override_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict): existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    existing.setdefault("life", {}).update(updates)
+    try:
+        override_path.parent.mkdir(parents=True, exist_ok=True)
+        override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+def world_payload(self) -> dict[str, Any]:
+    with self.lock: st = self.state.lower()
+    payload = self.life.world_payload(interaction_state=st)
+    payload["stage_mode"] = self.cfg.ui_stage_mode
+    self._maybe_auto_scan_new_places(payload)
+    return payload
+
+def hide_world_place(self, place: str) -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.hide_place(place)
+        self._persist_life_override({"hidden_places": payload["hidden_places"]})
+        self.cfg = _cfg_with(self.cfg, life_hidden_places=tuple(payload["hidden_places"]))
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def restore_world_places(self) -> tuple[int, dict[str, Any]]:
+    payload = self.life.restore_builtin_places()
+    self._persist_life_override({"hidden_places": [], "folders_only": False})
+    self.cfg = _cfg_with(self.cfg, life_hidden_places=(), life_folders_only=False)
+    return 200, {"ok": True, **payload}
+
+def scan_world_place(self, place: str, force: bool = True) -> tuple[int, dict[str, Any]]:
+    from assistant.life.vision import scan_scene_image
+    raw_p = str(place or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+    try:
+        bg = self.life.place_bg_file(raw_p)
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    if bg is None:
+        return 404, {"ok": False, "error": f"No background image found for '{raw_p}'."}
+    cli = self._client_override or OllamaClient(
+        self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+        self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+    )
+    scan_res = scan_scene_image(bg, raw_p.lower(), cli, force=bool(force))
+    return 200, {"ok": scan_res.get("status") == "ok", "scan": scan_res, **self.world_payload()}
+
+def set_world_place(self, place: str, anchor: str | None = None) -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.set_place(place, anchor)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def set_world_mode(self, place: str, mode: str) -> tuple[int, dict[str, Any]]:
+    target = str(place or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+    try:
+        payload = self.life.set_render_mode(target, mode)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def set_world_view_3d(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    target = str(body.get("place") or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+    reset = bool(body.get("reset", False))
+    try:
+        payload = self.life.set_view_3d(target, None if reset else body, reset=reset)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def interact_world(self, anchor: str) -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.interact(anchor)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def save_world_anchor(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    place = str(body.get("place") or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+    try:
+        payload = self.life.save_custom_anchor(
+            place_id=place,
+            label=str(body.get("label") or ""),
+            x=body.get("x"),  # type: ignore[arg-type]
+            y=body.get("y"),  # type: ignore[arg-type]
+            activity=str(body.get("activity") or ""),
+            posture=str(body.get("posture") or "seated_relaxed"),
+            pos_3d=body.get("pos") if isinstance(body.get("pos"), list) else None,
+            yaw=float(body.get("yaw", 0.0) or 0.0),
+        )
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def delete_world_anchor(self, place: str, anchor_id: str) -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.delete_custom_anchor(place, anchor_id)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def list_apps(self) -> list[dict[str, Any]]:
+    perms = self.cfg.desktop_app_permissions or {}
+    default_mode = "ask" if self.cfg.desktop_confirm_open_app else "auto"
+    out: list[dict[str, Any]] = []
+    for app_id in sorted(self.cfg.desktop_apps):
+        cands = list(self.cfg.desktop_apps[app_id])
+        resolved = next((r for c in cands if (r := shutil.which(c))), None)
+        out.append({
+            "id": app_id,
+            "label": app_id.replace("_", " ").replace("-", " ").title(),
+            "candidates": cands,
+            "resolved_binary": resolved,
+            "installed": bool(resolved),
+            "permission": perms.get(app_id, default_mode),
+        })
+    return out
+
+def _persist_desktop_override(self, updates: dict[str, Any]) -> None:
+    override_path = self.cfg.data_dir / "companion.json"
+    existing: dict[str, Any] = {}
+    if override_path.is_file():
+        try:
+            loaded = json.loads(override_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict): existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    desk = existing.setdefault("desktop", {})
+    for k, v in updates.items():
+        if isinstance(v, dict):
+            desk.setdefault(k, {}).update(v)
+        else:
+            desk[k] = v
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+def set_app_permission(self, app_id: str, permission: str) -> tuple[int, dict[str, Any]]:
+    aid = str(app_id or "").strip().lower()
+    perm = str(permission or "").strip().lower()
+    if not aid or aid not in self.cfg.desktop_apps:
+        return 400, {"ok": False, "error": f"Unknown app '{app_id}'."}
+    if perm not in {"auto", "ask", "off"}:
+        return 400, {"ok": False, "error": "Permission must be auto, ask, or off."}
+    new_perms = dict(self.cfg.desktop_app_permissions or {})
+    new_perms[aid] = perm
+    try:
+        self._persist_desktop_override({"app_permissions": {aid: perm}})
+    except OSError as exc:
+        return 500, {"ok": False, "error": f"Could not save app permission: {exc}"}
+    self.cfg = _cfg_with(self.cfg, desktop_app_permissions=new_perms)
+    return 200, {"ok": True, "apps": self.list_apps()}
+
+def add_custom_app(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    aid = str(body.get("app") or "").strip().lower()
+    binary = str(body.get("binary") or "").strip()
+    perm = str(body.get("permission") or "ask").strip().lower()
+    if not re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", aid):
+        return 400, {"ok": False, "error": "App id must use lowercase letters, digits, _ or -."}
+    if not re.match(r"^[A-Za-z0-9._-]+$", binary) or ".." in binary or binary.startswith("-"):
+        return 400, {"ok": False, "error": "Binary must be a plain command name with no slashes, spaces, or flags."}
+    if perm not in {"auto", "ask", "off"}:
+        return 400, {"ok": False, "error": "Permission must be auto, ask, or off."}
+    new_apps = {k: list(v) for k, v in self.cfg.desktop_apps.items()}
+    new_apps[aid] = [binary]
+    new_perms = dict(self.cfg.desktop_app_permissions or {})
+    new_perms[aid] = perm
+    try:
+        self._persist_desktop_override({"apps": {aid: [binary]}, "app_permissions": {aid: perm}})
+    except OSError as exc:
+        return 500, {"ok": False, "error": f"Could not save app: {exc}"}
+    self.cfg = _cfg_with(self.cfg, desktop_apps=new_apps, desktop_app_permissions=new_perms)
+    return 200, {"ok": True, "apps": self.list_apps()}
+
+def get_settings(self) -> dict[str, Any]:
+    from assistant.voice.providers.kokoro_provider import KOKORO_VOICES, is_available as kokoro_available, speed_for_expression
+    from assistant.voice.stt import ALLOWED_STT_MODELS
+    snap = self.life.snapshot()
+    eff_prov = _resolve_tts_provider(self.cfg, "en")
+    if eff_prov == "kokoro":
+        active_rate = f"{speed_for_expression('neutral'):.2f}x"
+        active_model = self.cfg.voice_kokoro_voice
+    elif eff_prov == "edge":
+        active_rate = self.cfg.voice_rate
+        active_model = self.cfg.voice_model
+    else:
+        active_rate = f"{self.cfg.voice_length_scale:.2f}x"
+        active_model = self.cfg.voice_model
+    disp_prov = f"{eff_prov} (auto)" if self.cfg.voice_provider == "auto" else eff_prov
+    return {
+        "ui": {"stage_mode": self.cfg.ui_stage_mode},
+        "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
+        "desktop": {"confirm_open_app": bool(self.cfg.desktop_confirm_open_app)},
+        "voice": {
+            "provider": self.cfg.voice_provider,
+            "resolved_provider": eff_prov,
+            "kokoro_voice": self.cfg.voice_kokoro_voice,
+            "kokoro_voices": list(KOKORO_VOICES),
+            "kokoro_available": kokoro_available(self.cfg),
+            "thinking_fillers": bool(self.thinking_fillers),
+        },
+        "stt": {
+            "model": self.cfg.whisper_model,
+            "models": list(ALLOWED_STT_MODELS),
+        },
+        "life": {
+            "mode": snap["mode"],
+            "place": snap["place_id"],
+            "hidden_places": sorted(self.life.hidden_places),
+            "folders_only": bool(self.life.folders_only),
+        },
+        "info": {
+            "model": self.cfg.model,
+            "voice_provider": disp_prov,
+            "voice_model": active_model,
+            "persona_name": self.cfg.persona_name,
+            "kb_count": self.kb_count(),
+            "voice_rate": active_rate,
+            "stt_model": self.cfg.whisper_model,
+        },
+    }
+
+def update_settings(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    override_path = self.cfg.data_dir / "companion.json"
+    existing: dict[str, Any] = {}
+    if override_path.is_file():
+        try:
+            loaded = json.loads(override_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict): existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    new_stage_mode = self.cfg.ui_stage_mode
+    new_confirm = self.cfg.desktop_confirm_open_app
+    new_mode = self.life.mode
+    new_place = self.life.place_id
+    new_folders_only = self.life.folders_only
+    new_fillers = self.thinking_fillers
+    new_provider = self.cfg.voice_provider
+    new_kokoro_voice = self.cfg.voice_kokoro_voice
+    prev_stt_model = self.cfg.whisper_model
+    new_stt_model = prev_stt_model
+    if isinstance(body.get("ui"), dict) and "stage_mode" in body["ui"]:
+        cand_stage = str(body["ui"].get("stage_mode") or "").strip().lower()
+        if cand_stage not in {"portrait", "world"}:
+            return 400, {"ok": False, "error": "ui.stage_mode must be 'portrait' or 'world'."}
+        new_stage_mode = cand_stage
+        existing.setdefault("ui", {})["stage_mode"] = new_stage_mode
+    if isinstance(body.get("desktop"), dict) and isinstance(body["desktop"].get("confirm_open_app"), bool):
+        new_confirm = body["desktop"]["confirm_open_app"]
+        existing.setdefault("desktop", {})["confirm_open_app"] = new_confirm
+    if isinstance(body.get("voice"), dict):
+        v_body = body["voice"]
+        if isinstance(v_body.get("thinking_fillers"), bool):
+            new_fillers = v_body["thinking_fillers"]
+            existing.setdefault("voice", {})["thinking_fillers"] = new_fillers
+        if isinstance(v_body.get("provider"), str) and v_body["provider"].strip():
+            cand_prov = v_body["provider"].strip().lower()
+            if cand_prov not in {"auto", "kokoro", "edge", "piper"}:
+                return 400, {"ok": False, "error": "voice.provider must be 'auto', 'kokoro', 'edge', or 'piper'."}
+            new_provider = cand_prov
+            existing.setdefault("voice", {})["provider"] = new_provider
+        if isinstance(v_body.get("kokoro_voice"), str) and v_body["kokoro_voice"].strip():
+            from assistant.voice.providers.kokoro_provider import KOKORO_VOICES
+            cand_kv = v_body["kokoro_voice"].strip()
+            if cand_kv not in KOKORO_VOICES:
+                return 400, {"ok": False, "error": f"voice.kokoro_voice must be one of {list(KOKORO_VOICES)}."}
+            new_kokoro_voice = cand_kv
+            existing.setdefault("voice", {})["kokoro_voice"] = new_kokoro_voice
+    if isinstance(body.get("stt"), dict) and isinstance(body["stt"].get("model"), str) and body["stt"]["model"].strip():
+        from assistant.voice.stt import ALLOWED_STT_MODELS
+        cand_stt = body["stt"]["model"].strip()
+        if cand_stt not in ALLOWED_STT_MODELS:
+            return 400, {"ok": False, "error": f"stt.model must be one of {list(ALLOWED_STT_MODELS)}."}
+        new_stt_model = cand_stt
+        existing.setdefault("stt", {})["model"] = new_stt_model
+    if isinstance(body.get("life"), dict):
+        lf = body["life"]
+        if isinstance(lf.get("folders_only"), bool):
+            new_folders_only = lf["folders_only"]
+            existing.setdefault("life", {})["folders_only"] = new_folders_only
+            self.life.set_folders_only(new_folders_only)
+        if isinstance(lf.get("mode"), str) and lf["mode"].strip().lower() in {"auto", "manual"}:
+            new_mode = lf["mode"].strip().lower()
+            existing.setdefault("life", {})["mode"] = new_mode
+        if isinstance(lf.get("place"), str) and lf["place"].strip():
+            cand_place = lf["place"].strip().lower()
+            if cand_place == "auto":
+                new_mode = "auto"
+                existing.setdefault("life", {})["mode"] = "auto"
+            else:
+                valid_ids = {p["id"] for p in self.life.list_places()}
+                if cand_place not in valid_ids:
+                    return 400, {"ok": False, "error": f"Unknown place '{cand_place}'."}
+                new_place = cand_place
+                existing.setdefault("life", {})["place"] = new_place
+    try:
+        override_path.parent.mkdir(parents=True, exist_ok=True)
+        override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        return 500, {"ok": False, "error": f"Could not save settings: {exc}"}
+    prev_fillers = self.thinking_fillers
+    self.thinking_fillers = new_fillers
+    self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, whisper_model=new_stt_model, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
+    self.life.cfg = self.cfg
+    if (not prev_fillers) and new_fillers:
+        self.warm_fillers()
+    if new_stt_model != prev_stt_model:
+        self.prewarm_stt()
+    if new_mode == "auto":
+        self.life.set_place("auto")
+    else:
+        try: self.life.set_place(new_place)
+        except ValueError: pass
+    return 200, {"ok": True, "settings": self.get_settings(), "world": self.world_payload()}
+
+def active_entity(self) -> dict[str, Any]:
+    eid = self.life.active_speaker
+    return self.life.entities.get(eid) or self.life.entities.get("aria") or self.life.entities.list_entities()[0]
+
+def summon_world_entity(self, entity_id: str, mode: str = "switch") -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.summon_entity(entity_id, switch_world=(str(mode or "switch").lower() != "portal"))
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def dismiss_world_entity(self, entity_id: str) -> tuple[int, dict[str, Any]]:
+    try:
+        payload = self.life.portal_dismiss(entity_id)
+        return 200, {"ok": True, **payload}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+def entities_payload(self) -> dict[str, Any]:
+    wp = self.world_payload()
+    return {
+        "entities": wp["entities"],
+        "active_speaker": wp["active_speaker"],
+        "occupants": wp["occupants"],
+        "place_id": wp["life"]["place_id"],
+    }
+
+def status(self) -> dict[str, Any]:
+    with self.lock:
+        p, st, tm, lv = self.pending, self.state, self.think_mode, self.last_voice
+        pub_p = {"id": p["id"], "tool": p["tool"], "summary": p["summary"], "preview": p["preview"]} if p else None
+    rec_ok, play_ok = bool(shutil.which("pw-record")), bool(shutil.which("pw-play"))
+    stt_ok, tts_ok = importlib.util.find_spec("faster_whisper") is not None, importlib.util.find_spec("piper") is not None
+    ent = self.active_entity()
+    vc, _skip = _entity_voice_cfg(self.cfg, ent)
+    eff_prov_s = _resolve_tts_provider(vc, "en")
+    if eff_prov_s == "kokoro":
+        from assistant.voice.providers.kokoro_provider import speed_for_expression
+        rate_str = f"{speed_for_expression('neutral'):.2f}x"
+        model_str = vc.voice_kokoro_voice
+    elif eff_prov_s == "edge":
+        rate_str = vc.voice_rate
+        model_str = vc.voice_model
+    else:
+        rate_str = f"{vc.voice_length_scale:.2f}x"
+        model_str = vc.voice_model
+    wp = self.life.world_payload(st.lower())
+    return {
+        "model": self.cfg.model, "think_mode": tm, "state": st, "kb_count": self.kb_count(),
+        "reminder_count": len(self.list_reminders()),
+        "life": wp["life"],
+        "active_speaker": wp["active_speaker"],
+        "occupants": wp["occupants"],
+        "entities": wp["entities"],
+        "pending": pub_p, "pending_confirmation": pub_p, "has_avatar": self.avatar_file() is not None, "last_voice": lv,
+        "persona": {"name": ent["name"], "user_name": self.cfg.persona_user_name, "gender": ent.get("gender", self.cfg.persona_gender), "id": ent["id"]},
+        "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": eff_prov_s, "configured_provider": vc.voice_provider, "model": model_str, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
+        "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
+        "ui": {"theme": self.cfg.ui_theme, "layout": self.cfg.ui_layout, "presence": self.cfg.ui_presence, "stage_mode": self.cfg.ui_stage_mode, "language": self.cfg.ui_language},
+    }
+
+def run_index(self, path_arg: str = "") -> dict[str, Any]:
+    memory = MemoryStore(self.cfg.memory_db_path)
+    try: reg, _cli = self._runtime(memory); self.set_state("EXECUTING"); return self._exec_tool(reg, "index_knowledge", {"path": path_arg} if path_arg else {})
+    finally: memory.close(); self.set_state("IDLE")

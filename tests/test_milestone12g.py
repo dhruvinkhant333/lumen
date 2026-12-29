@@ -82,14 +82,16 @@ class Milestone12GTests(unittest.TestCase):
             self.assertNotIn("Current exact local date and time:", captured[-1][0]["content"])
             # Turn 2: previous assistant ended with '?' -> anti-question cue injected!
             bridge.run_chat("Pretty good honestly.", "off", lambda _e, _d: None)
-            self.assertIn("plain statement", captured[-1][-2]["content"].lower())
+            self.assertIn("plain period", captured[-1][-2]["content"].lower())
             # Turn 3: time/date prompt -> exact date/time line injected!
             bridge.run_chat("What's today's date and time?", "off", lambda _e, _d: None)
             self.assertIn("Current exact local date and time:", captured[-1][0]["content"])
 
-        self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "Doing great."}], "ok"), "")
-        self.assertIn("NOT a question mark", build_anti_question_note([{"role": "assistant", "content": "What next?"}], "ok"))
-        self.assertIn("NOT a question mark", build_anti_question_note([], "stop asking questions"))
+        expected_note = "End this reply with a plain period (.). Do NOT include a question mark or ask a follow-up question."
+        self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "Doing great."}], "Tell me more about Python decorators please"), "")
+        self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "Doing great."}], "ok"), expected_note)
+        self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "What next?"}], "ok"), expected_note)
+        self.assertEqual(build_anti_question_note([], "stop asking questions"), expected_note)
 
     def test_active_setup_reports_resolved_kokoro_when_provider_auto(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
