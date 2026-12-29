@@ -230,8 +230,8 @@ class Milestone11B1Tests(unittest.TestCase):
                 self.assertEqual(tts_calls, [], "Typed chat must NOT auto-speak")
                 self.assertEqual(len(llm_calls), 2)
 
-                # 2) Camera intents ("Come close" capitalized, "paas aao", "go back") emit camera + locked
-                for phrase, expect, locked in (("Come close", "closeup", True), ("paas aao", "closeup", True), ("go back", "room", False)):
+                # 2) Camera intents ("Come close" capitalized, "zoom in", "go back") emit camera + locked
+                for phrase, expect, locked in (("Come close", "closeup", True), ("zoom in", "closeup", True), ("go back", "room", False)):
                     req = urllib.request.Request(f"{base}/api/chat", data=json.dumps({"message": phrase, "think_mode": "off"}).encode(), headers=hdrs, method="POST")
                     with urllib.request.urlopen(req, timeout=5) as resp:
                         cevs = _parse_sse(resp.read())

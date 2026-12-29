@@ -216,23 +216,22 @@ class Milestone11B2Tests(unittest.TestCase):
         saved_after = json.loads((self.cfg.data_dir / "scenes" / "home" / "scene.json").read_text(encoding="utf-8"))
         self.assertNotIn("view_3d", saved_after)
 
-        # (b) Moving to chair/desk/kursi/cher resolves to study_desk/desk (never bed) and clean ack
+        # (b) Moving to chair/desk/study desk resolves to study_desk/desk (never bed) and clean ack
         self.srv.bridge.life.save_custom_anchor("home", "Study Desk", 0.6, 0.6, activity="working", posture="at_desk")
         self.srv.bridge.life.set_place("home", "bed")
-        for phrase in ("to chair pe baitho", "cher petho", "kursi pe baitho", "go to the desk"):
+        for phrase in ("go to the chair", "sit at the study desk", "move to the chair", "go to the desk"):
             hit = _detect_explicit_place_request(phrase, self.srv.bridge.life)
             self.assertIsNotNone(hit, f"Expected move_place for {phrase!r}")
             self.assertIn(hit[1].get("anchor"), ("desk", "study_desk"), f"Wrong anchor for {phrase!r}: {hit}")
         class _WrongBedLLM:
             def chat(self, *_a, **_kw):
                 return OllamaResult(ok=True, content=json.dumps({"an": "bed"}))
-        routed_chair = route_turn_intent(_WrongBedLLM(), "to chair pe baitho", [{"id": "home", "anchors": [{"id": "study_desk"}, {"id": "bed"}]}], [{"id": "study_desk"}, {"id": "bed"}])
+        routed_chair = route_turn_intent(_WrongBedLLM(), "go to the chair", [{"id": "home", "anchors": [{"id": "study_desk"}, {"id": "bed"}]}], [{"id": "study_desk"}, {"id": "bed"}])
         self.assertEqual(routed_chair["move_anchor"], "study_desk")
         for anc in ("desk", "study_desk", "chair"):
-            for lg in ("en", "hinglish"):
-                ack = _short_voice_tool_reply("move_place", {"anchor": anc}, {"ok": True}, lg)
-                self.assertNotIn("rest your head", ack.lower())
-                self.assertNotIn("bed", ack.lower())
+            ack = _short_voice_tool_reply("move_place", {"anchor": anc}, {"ok": True}, "en")
+            self.assertNotIn("rest your head", ack.lower())
+            self.assertNotIn("bed", ack.lower())
 
         # (c) Static verification of Mode B fixes & zero external URLs
         url_re = re.compile(r"https?://", re.IGNORECASE)

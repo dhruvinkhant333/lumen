@@ -41,24 +41,27 @@ TURN_ENVELOPE_SCHEMA: dict[str, Any] = {
 }
 _EXPR_TOKEN_ALT = "|".join(sorted(ALL_EXPRESSION_NAMES, key=len, reverse=True))
 _SNAKE_EXPR_ALT = "|".join(sorted((e for e in ALL_EXPRESSION_NAMES if "_" in e), key=len, reverse=True))
+_EXPR_PART = rf"(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*"
+_EXPR_LIST = rf"{_EXPR_PART}(?:\s*\|\s*{_EXPR_PART})*"
 _EXPR_TAG_RE = re.compile(
-    rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+|(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*)\]\s*",
+    rf"\s*\[(?:expr\s*:\s*[a-z0-9_-]+(?:\s*\|\s*[a-z0-9_-]+)*|{_EXPR_LIST})\]\s*",
     re.IGNORECASE,
 )
 _BARE_EXPR_PREFIX_RE = re.compile(
     rf"^\s*(?:(?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))+|{_SNAKE_EXPR_ALT})(?:\s*[:—\-]\s*|\s+|$)",
     re.IGNORECASE,
 )
-_PARTIAL_EXPR_RE = re.compile(r"\[[a-z_:]{0,28}$", re.IGNORECASE)
+_PARTIAL_EXPR_RE = re.compile(r"\[[a-z0-9_:| -]{0,48}$", re.IGNORECASE)
 _STR_RES = {k: re.compile(rf'"{k}"\s*:\s*"((?:\\.|[^"\\])*)"') for k in ("expression", "camera", "move_place", "move_anchor")}
 _BOOL_RES = {k: re.compile(rf'"{k}"\s*:\s*(true|false)\b', re.IGNORECASE) for k in ("speak", "repeat_last")}
 _REPLY_START_RE = re.compile(r'"reply"\s*:\s*"')
 _TOOL_KEY_RE = re.compile(r'"tool"\s*:\s*"')
 _ESC = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 
-def resolve_expression(name: str | None) -> str:
-    """Resolve canonical expression or alias to its compound recipe key."""
+def _resolve_single_expression(name: str | None) -> str | None:
     low = str(name or "").strip().lower()
+    if not low:
+        return None
     if low in EXPRESSION_ALIASES:
         return EXPRESSION_ALIASES[low]
     if low in CANONICAL_EXPRESSIONS:
@@ -66,18 +69,28 @@ def resolve_expression(name: str | None) -> str:
     for part in sorted(ALL_EXPRESSION_NAMES, key=len, reverse=True):
         if "_" in low and part in low:
             return EXPRESSION_ALIASES.get(part, part)
-    return "soft_smile"
+    return None
+
+
+def resolve_expression(name: str | None) -> str:
+    """Resolve canonical expression, alias, or pipe-joined tag to its first valid recipe key."""
+    raw = str(name or "").strip().lower()
+    if "|" in raw:
+        for seg in raw.split("|"):
+            if (resolved := _resolve_single_expression(seg)) is not None:
+                return resolved
+    return _resolve_single_expression(raw) or "soft_smile"
 
 def infer_sentiment_expression(reply_text: str, user_text: str = "") -> str:
     """Lightweight punctuation/keyword sentiment fallback when the LLM omits a mood tag."""
     rep, usr = str(reply_text or "").strip().lower(), str(user_text or "").strip().lower()
     if any(w in usr for w in ("tired", "sad", "stuck", "frustrated", "exhausted", "stress", "stressed", "upset", "anxious", "hurt", "tough")) or any(
-        w in rep for w in ("sorry", "tough", "i'm here", "take a break", "don't worry", "koi baat nahi", "chinta mat")
+        w in rep for w in ("sorry", "tough", "i'm here", "take a break", "don't worry")
     ):
         return "warm_care"
     if any(w in rep for w in ("good night", "sleepy", "yawn", "take a nap", "bedtime", "get some sleep")):
         return "sleepy"
-    if any(w in rep for w in ("whoa", "wow", "no way", "shocked", "surprised", "wait what", "oh!", "arre!", "what?!")):
+    if any(w in rep for w in ("whoa", "wow", "no way", "shocked", "surprised", "wait what", "oh!", "what?!")):
         return "surprised"
     if any(w in rep for w in ("furious", "unacceptable", "makes me mad", "so angry", "angry")):
         return "angry"
@@ -99,7 +112,7 @@ def infer_sentiment_expression(reply_text: str, user_text: str = "") -> str:
         return "super_happy"
     if any(w in rep for w in ("haha", "lol", "awesome", "glad", "great", "love", "happy", "yay", "perfect")):
         return "happy"
-    if any(w in rep for w in ("hmm", "let me think", "one sec", "ruko", "ek second")):
+    if any(w in rep for w in ("hmm", "let me think", "one sec")):
         return "thinking"
     if "?" in rep or any(w in rep for w in ("confused", "not sure", "weird", "wait,")):
         return "confused"
@@ -183,9 +196,24 @@ def detect_requested_expression(user_text: str) -> str | None:
     return None
 
 _EXPR_FIND_RE = re.compile(
-    rf"\[(?:expr\s*:\s*([a-z0-9_-]+)|((?:{_EXPR_TOKEN_ALT})(?:_(?:{_EXPR_TOKEN_ALT}))*))\]",
+    rf"\[(?:expr\s*:\s*([a-z0-9_-]+(?:\s*\|\s*[a-z0-9_-]+)*)|({_EXPR_LIST}))\]",
     re.IGNORECASE,
 )
+
+_JOIN_CLOSING_PUNCT = frozenset(".,!?;:)]}\"\u201d")
+
+
+def join_stream_chunk(acc: str, chunk: str) -> str:
+    """Join streamed chunks, inserting one space at alphanumeric/closing-punct boundaries."""
+    a, c = str(acc or ""), str(chunk or "")
+    if not c:
+        return a
+    if not a:
+        return c
+    if (a[-1].isalnum() or a[-1] in _JOIN_CLOSING_PUNCT) and c[0].isalnum():
+        return f"{a} {c}"
+    return f"{a}{c}"
+
 
 def strip_all_expression_tags(text: str) -> str:
     """Loop-strip ALL stacked/inline [expr:...] / [tag] and leading bare snake_case expression tags."""
@@ -200,14 +228,41 @@ def strip_all_expression_tags(text: str) -> str:
     cleaned = re.sub(r"\s+([,.;!?])", r"\1", cleaned)
     return cleaned.strip()
 
+
+def strip_expression_tags_stream(text: str) -> str:
+    """Stream-safe tag strip that preserves boundary whitespace between deltas."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    had_edge_ws = raw[0].isspace() or raw[-1].isspace()
+    prev = None
+    while raw and raw != prev:
+        prev = raw
+        if "[" in raw:
+            raw = _EXPR_TAG_RE.sub(" ", raw)
+        if _BARE_EXPR_PREFIX_RE.match(raw):
+            raw = strip_expression_prefix(raw)
+    cleaned = re.sub(r"[ \t]{2,}", " ", raw)
+    cleaned = re.sub(r"[ \t]+([,.;!?])", r"\1", cleaned)
+    if not cleaned.strip():
+        if not had_edge_ws:
+            return ""
+        return cleaned if "\n" in cleaned else " "
+    return cleaned
+
 def extract_inline_expression(chunk: str) -> tuple[str | None, str]:
-    """Extract the last resolved inline [tag] in chunk (handles stacked [a][b]) and strip all tags."""
+    """Extract resolved inline [tag] (first valid in pipe-joined [a|b], last in stacked [a][b]) and strip all tags."""
     raw = str(chunk or "")
     expr: str | None = None
     for m in _EXPR_FIND_RE.finditer(raw):
         tok = (m.group(1) or m.group(2) or "").strip().lower()
         if tok:
-            expr = EXPRESSION_ALIASES.get(tok, tok if tok in CANONICAL_EXPRESSIONS else resolve_expression(tok))
+            for seg in tok.split("|"):
+                if (resolved := _resolve_single_expression(seg)) is not None:
+                    expr = resolved
+                    break
+            else:
+                expr = resolve_expression(tok)
     return expr, strip_all_expression_tags(raw)
 
 def strip_expression_prefix(text: str) -> str:
@@ -256,8 +311,8 @@ def build_envelope_instruction(places: list[dict[str, Any]], active_place_id: st
         "Response format: return ONE JSON object matching TurnEnvelope (expression, camera, move_place, move_anchor, speak, repeat_last, reply):\n"
         f"- move_place (valid id or \"\"): {', '.join(pids) or 'home'}\n"
         f"- move_anchor (valid id or \"\"): {' | '.join(alines) or 'desk'}\n"
-        "- camera: \"closeup\" (come closer/zoom in/paas aao), \"room\" (step/go back/zoom out/wapas jao), else \"keep\".\n"
-        "- speak: true ONLY if user explicitly asks to speak/say/read aloud/use voice (e.g. \"with voice\", \"speak\", \"bol ke batao\", \"say it\"); else false.\n"
+        "- camera: \"closeup\" (come closer/zoom in), \"room\" (step/go back/zoom out), else \"keep\".\n"
+        "- speak: true ONLY if user explicitly asks to speak/say/read aloud/use voice (e.g. \"with voice\", \"speak\", \"say it\"); else false.\n"
         "- repeat_last: true ONLY if user asks to repeat/speak your previous reply (any wording or typo).\n"
         "- reply: natural conversational answer with NO [expr:...] tags inside."
     )
@@ -278,11 +333,14 @@ class StreamingEnvelopeParser:
     def _emit_clean(self, chunk: str, *, flush: bool = False) -> None:
         text, self._tag_tail = self._tag_tail + chunk, ""
         if not text: return
-        if not flush and (m := _PARTIAL_EXPR_RE.search(text)) and len(text) - m.start() < 32:
+        if not flush and (m := _PARTIAL_EXPR_RE.search(text)) and len(text) - m.start() < 52:
             self._tag_tail, text = text[m.start():], text[:m.start()]
-        if clean := strip_expression_tags(text):
-            self._reply_parts.append(clean)
-            if self._on_delta is not None: self._on_delta(clean)
+        if clean := strip_expression_tags_stream(text):
+            if self._reply_parts and self._reply_parts[-1][-1] in " \t" and clean[0] in " \t":
+                clean = clean.lstrip(" \t")
+            if clean:
+                self._reply_parts.append(clean)
+                if self._on_delta is not None: self._on_delta(clean)
 
     def _scan_meta(self) -> int:
         seen = 0

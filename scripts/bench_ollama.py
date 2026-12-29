@@ -11,7 +11,7 @@ DEFAULT_MODELS = ["qwen3.5:4b", "qwen2.5-coder:3b"]
 DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "benchmarks" / "latest.json"
 PROMPTS = [
     ("en_explain", "Explain what a CPU cache is in two concise sentences."),
-    ("hi_explain", "RAM क्या करती है? केवल दो सरल हिंदी वाक्यों में समझाएँ।"),
+    ("en_ram_explain", "What does RAM do? Explain in two simple English sentences."),
     ("py_bug", "Explain this Python bug in 2-3 lines: `def add(x, xs=[]): xs.append(x); return xs`"),
     ("json_tool", 'Return ONLY valid JSON with no markdown: {"tool":"read_file","args":{"path":"notes.txt"}}'),
     ("greeting", "Say hello in five words or fewer."),

@@ -27,11 +27,13 @@ from assistant.ui.envelope import (
     detect_unrigged_body_action as _detect_unrigged_body,
     extract_inline_expression as _extract_inline_expr,
     infer_sentiment_expression as _infer_sentiment_expr,
+    join_stream_chunk as _join_stream_chunk,
     resolve_expression as _resolve_expr,
     strip_all_expression_tags as _strip_all_expr_tags,
     strip_expression_tags as _strip_expr_global,
+    strip_expression_tags_stream as _strip_expr_stream,
 )
-_PARTIAL_INLINE_TAG_RE = re.compile(r"\[[a-z0-9_:]{0,28}$", re.IGNORECASE)
+_PARTIAL_INLINE_TAG_RE = re.compile(r"\[[a-z0-9_:| -]{0,48}$", re.IGNORECASE)
 _EXPR_BUF_PREFIXES = tuple(sorted({f"{e}_" for e in _ALL_EXPR_NAMES} | {e for e in _ALL_EXPR_NAMES if "_" in e}))
 from assistant.ui.intent_router import detect_typed_voice_mode, is_speech_negated, route_turn_intent
 
@@ -92,19 +94,14 @@ def _lang_inline_tag(lang: str) -> str:
 
 _APP_ALIASES = {"vs code": "vscode", "code": "vscode", "file manager": "files", "explorer": "files", "calc": "calculator"}
 _EXPLICIT_OPEN_EN_RE = re.compile(r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+|my\s+)?([a-z][a-z0-9 _-]{1,24})[.!]*$", re.IGNORECASE)
-_EXPLICIT_OPEN_HI_RE = re.compile(r"^(?:please\s+)?([a-z][a-z0-9 _-]{1,24})\s+(?:khol(?:o|\s+do)?|open\s+kar(?:o|\s+do)?)[.!]*$", re.IGNORECASE)
 
 
 _CAMERA_CLOSE_CLAUSE_RE = re.compile(
-    r"(?:please\s+|thoda\s+)?"
-    r"(?:come\s+closer?(?:\s+to\s+me)?|zoom\s+in|close\s*-?\s*up|"
-    r"paas\s+aa(?:o|iye)?|pass\s+aa(?:o|iye)?|idhar\s+aa(?:o|iye)?|samne\s+aa(?:o|iye)?|kareeb\s+aa(?:o|iye)?|thoda\s+paas)",
+    r"(?:please\s+)?(?:come\s+closer?(?:\s+to\s+me)?|zoom\s+in|close\s*-?\s*up)",
     re.IGNORECASE,
 )
 _CAMERA_ROOM_CLAUSE_RE = re.compile(
-    r"(?:please\s+)?"
-    r"(?:go\s+back(?:\s+to\s+(?:your|the)\s+spot)?|step\s+back|zoom\s+out|back\s+to\s+(?:the\s+)?room|room\s+view|"
-    r"wapas\s+ja(?:o|iye)?|apni\s+jagah\s+ja(?:o|iye)?|peeche\s+ja(?:o|iye)?|door\s+ja(?:o|iye)?)",
+    r"(?:please\s+)?(?:go\s+back(?:\s+to\s+(?:your|the)\s+spot)?|step\s+back|zoom\s+out|back\s+to\s+(?:the\s+)?room|room\s+view)",
     re.IGNORECASE,
 )
 _CAMERA_CLOSE_RE = _CAMERA_CLOSE_CLAUSE_RE
@@ -113,23 +110,17 @@ _CAMERA_ROOM_RE = re.compile(
     re.IGNORECASE,
 )
 _REPEAT_SPEAK_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|yaar[, ]+)*"
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*"
     r"(?:(?:again|agian|agin)\s+(?:speak|speek)(?:\s+(?:it|that))?"
     r"|(?:speak|speek)(?:\s+(?:it|that|this))?(?:\s+(?:again|agian|agin|aloud|out\s+loud))?"
     r"|say\s+(?:that|it)(?:\s+(?:again|agian|agin))?"
     r"|read\s+(?:it|that)(?:\s+(?:aloud|again|agian|out\s+loud))?"
-    r"|repeat(?:\s+(?:that|it))?(?:\s+(?:again|agian))?"
-    r"|bol\s+ke\s+(?:batao|sunao)"
-    r"|bol\s+kar\s+(?:batao|sunao)"
-    r"|dobara\s+bolo"
-    r"|phir\s+se\s+bolo"
-    r"|wapas\s+bolo"
-    r"|isko\s+bol\s+ke\s+(?:batao|sunao))[.!?\s]*$",
+    r"|repeat(?:\s+(?:that|it))?(?:\s+(?:again|agian))?)[.!?\s]*$",
     re.IGNORECASE,
 )
 _SPEAK_EXACT_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|yaar[, ]+)*"
-    r"(bol\s+(?:ke|kar)\s+dikhao|speak|speek|say)\b([:\s,]+)(.+?)[.!?\s]*$",
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*"
+    r"(speak|speek|say)\b([:\s,]+)(.+?)[.!?\s]*$",
     re.IGNORECASE,
 )
 _SPEAK_EXACT_MARK_RE = re.compile(r"(?:\b(?:only|just|like|word|aloud|out\s+loud)\b|['\":])", re.IGNORECASE)
@@ -141,25 +132,24 @@ _SPEAK_EXACT_BLOCK_START = frozenset({
     "again", "agian", "agin", "aloud", "out",
 })
 _SPEAK_REPLY_CLAUSE_RE = re.compile(
-    r"\b(?:bol\s+(?:ke|kar)\s+(?:batao|sunao|dikhao)|batao\s+bol\s+kar|"
-    r"read\s+(?:it\s+|that\s+|this\s+)?aloud|"
+    r"\b(?:read\s+(?:it\s+|that\s+|this\s+)?aloud|"
     r"(?:speak|speek)\s+(?:it|that|this|aloud|out\s+loud)(?:\s+(?:again|agian|agin))?|"
     r"answer\s+out\s+loud|out\s+loud|aloud)\b",
     re.IGNORECASE,
 )
 _SPEAK_PROMPT_RE = _SPEAK_REPLY_CLAUSE_RE
 _TRIVIAL_REPEAT_RE = re.compile(
-    r"^(?:aa\s+gayi\s+paas|i'm\s+(?:already\s+)?right\s+here|right\s+here\b|heading\s+back|"
-    r"theek\s+hai,\s+apni\s+jagah|nothing\s+to\s+repeat|sent\s+\S+\s+back\.|"
-    r"okay,\s+cancelled|theek\s+hai,\s+cancel|done,\s+i\s+opened|ho\s+gaya,\s+maine)",
+    r"^(?:i'm\s+(?:already\s+)?right\s+here|right\s+here\b|heading\s+back|"
+    r"nothing\s+to\s+repeat|sent\s+\S+\s+back\.|"
+    r"okay,\s+cancelled|done,\s+i\s+opened)",
     re.IGNORECASE,
 )
 
 
 def _clean_clause_text(text: str) -> str:
     s = re.sub(r"\s+", " ", str(text or "")).strip()
-    s = re.sub(r"^(?:(?:hey|aria|please|ok|okay|and|aur|with|then|also)\b[,:\s-]*|[,:\s-]+)+", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"(?:[,:\s-]+|\b(?:and|aur|with|then|also|please)\b)+$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"^(?:(?:hey|aria|please|ok|okay|and|with|then|also)\b[,:\s-]*|[,:\s-]+)+", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:[,:\s-]+|\b(?:and|with|then|also|please)\b)+$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"^[,.\s!?]+|[,.\s!?]+$", "", s).strip()
     return s
 
@@ -177,7 +167,7 @@ def _clean_exact_spoken_text(raw_target: str) -> str:
 
 
 def parse_turn_directives(text: str) -> dict[str, Any]:
-    """Parse composable camera & speak directives from any EN/Hinglish user turn."""
+    """Parse composable camera & speak directives from an English user turn."""
     raw = str(text or "").strip()
     camera: str | None = None
     rem = raw
@@ -282,25 +272,25 @@ def infer_expression(reply_text: str, user_text: str = "") -> str:
     """Deterministic fallback emotion classifier when the LLM omits [expr:...]."""
     rep = str(reply_text or "").strip().lower()
     usr = str(user_text or "").strip().lower()
-    if any(w in usr for w in ("tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress", "stressed", "upset", "anxious")) or any(
-        w in rep for w in ("koi baat nahi", "i'm here", "take a break", "rest", "chinta mat", "tough", "sorry to hear", "don't worry")
+    if any(w in usr for w in ("tired", "sad", "stuck", "frustrated", "exhausted", "stress", "stressed", "upset", "anxious")) or any(
+        w in rep for w in ("i'm here", "take a break", "rest", "tough", "sorry to hear", "don't worry")
     ):
         return "warm_care"
     if any(w in rep for w in ("laugh", "laughing", "giggle", "grin")):
         return "super_happy"
-    if any(w in rep for w in ("haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "boom", "mast", "arre wah", "joke", "funny")):
+    if any(w in rep for w in ("haha", "lol", "nice try", "gotcha", "challenge", "cheeky", "roast", "boom", "joke", "funny")):
         return "teasing_smirk"
-    if any(w in rep for w in ("whoa", "wow", "no way", "oh!", "arre!", "wait what", "shocked", "surprised")):
+    if any(w in rep for w in ("whoa", "wow", "no way", "oh!", "wait what", "shocked", "surprised")):
         return "surprised"
-    if any(w in rep for w in ("hmm", "ruko", "ek second", "one sec", "let me think", "sochne do")):
+    if any(w in rep for w in ("hmm", "one sec", "let me think")):
         return "thinking"
-    if "?" in rep or any(w in rep for w in ("because", "here's how", "basically", "step ", "means", "dekhte hain", "samjho", "batati hoon", "first,")):
+    if "?" in rep or any(w in rep for w in ("because", "here's how", "basically", "step ", "means", "first,")):
         return "curious_tilt"
     return _infer_sentiment_expr(reply_text, user_text)
 
 
 def _detect_entity_intent(text: str, life: LifeEngine) -> tuple[str, str, bool] | None:
-    """Detect EN/Hinglish summon, portal bring, or portal dismiss commands.
+    """Detect English summon, portal bring, or portal dismiss commands.
 
     Returns (action, entity_id, switch_world) where action in {'summon','portal_bring','portal_dismiss'}.
     """
@@ -316,24 +306,24 @@ def _detect_entity_intent(text: str, life: LifeEngine) -> tuple[str, str, bool] 
                 if re.search(rf"\b{re.escape(al)}\b", hay):
                     return ent
         return None
-    # Portal dismiss: "Send Paladin back" / "Paladin wapas jao" / "Dismiss Mochi"
-    if re.search(r"\b(?:send|dismiss|put)\b", low) and re.search(r"\b(?:back|home|away|dismiss)\b", low) or re.search(r"\bwapas\s+ja(?:o|iye)?\b", low):
+    # Portal dismiss: "Send Paladin back" / "Dismiss Mochi"
+    if re.search(r"\b(?:send|dismiss|put)\b", low) and re.search(r"\b(?:back|home|away|dismiss)\b", low):
         if (ent := _find_ent()) is not None:
             return ("portal_dismiss", ent["id"], False)
-    # Portal bring: "Bring Paladin here" / "Aria ko lab mein bulao" / "Bring Mochi through the portal"
-    if re.search(r"\b(?:bring|invite|summon)\b.{1,36}\b(?:here|portal|over|in)\b", low) or re.search(r"\b(?:bula(?:o|lo)?|la(?:o|do)?)\b", low):
+    # Portal bring: "Bring Paladin here" / "Bring Mochi through the portal"
+    if re.search(r"\b(?:bring|invite|summon)\b.{1,36}\b(?:here|portal|over|in)\b", low):
         if (ent := _find_ent()) is not None:
             return ("portal_bring", ent["id"], False)
     # Direct address/summon: "Hey Paladin ..." / "Paladin help me ..." / "Switch to Paladin"
     m_addr = re.match(r"^(?:hey|hi|yo|ok(?:ay)?|switch\s+to|talk\s+to|call)\s+([a-z0-9_-]+)\b", low)
     if m_addr and (ent := _find_ent(m_addr.group(1))) is not None:
         if ent["id"] != life.active_speaker or m_addr.group(0).startswith(("switch", "talk", "call")):
-            stay_here = bool(re.search(r"\b(?:here|yahan)\b", low))
+            stay_here = bool(re.search(r"\bhere\b", low))
             return ("summon", ent["id"], not stay_here)
     first_tok = low.split()[0].strip(",.:!?") if low.split() else ""
     if first_tok and (ent := _find_ent(first_tok)) is not None:
         if ent["id"] != life.active_speaker:
-            stay_here = bool(re.search(r"\b(?:here|yahan)\b", low))
+            stay_here = bool(re.search(r"\bhere\b", low))
             return ("summon", ent["id"], not stay_here)
     return None
 
@@ -452,7 +442,7 @@ def _detect_explicit_app_request(text: str, apps_map: dict[str, list[str]]) -> t
     raw = text.strip()
     if not raw or "?" in raw:
         return None
-    m = _EXPLICIT_OPEN_EN_RE.match(raw) or _EXPLICIT_OPEN_HI_RE.match(raw)
+    m = _EXPLICIT_OPEN_EN_RE.match(raw)
     if m is None:
         return None
     target = " ".join(m.group(1).strip().lower().split())
@@ -475,21 +465,12 @@ _PLACE_GO_EN_RE = re.compile(
     r"([a-z0-9][a-z0-9 _-]{1,36}?)[.!]*$",
     re.IGNORECASE,
 )
-_PLACE_GO_HI_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|chalo\s+|to\s+)?"
-    r"([a-z0-9][a-z0-9 _-]{1,32}?)\s+"
-    r"(?:(?:pe|par|mein|me|ko|ki\s+taraf)\s+)?"
-    r"(?:chalo|chal|jao|ja|aao|aa\s+jao|baith(?:o|\s+jao)?|baeth(?:o|\s+jao)?|peth(?:o|\s+jao)?|khade\s+ho(?:\s+jao)?|shift\s+ho(?:\s+jao)?|move\s+kar(?:o|do)?)[.!]*$",
-    re.IGNORECASE,
-)
-
-
 _ANCHOR_ALIASES = {
     "lounge": "bed", "lounge spot": "bed", "couch": "bed", "sofa": "bed",
     "study": "desk", "study desk": "desk", "study table": "desk", "table": "desk",
-    "chair": "desk", "kursi": "desk", "cher": "desk", "khidki": "window",
+    "chair": "desk",
 }
-_FILLER_LEAD_RE = re.compile(r"^(?:(?:to|the|my|your|woh|wo|us|apni|apne|thoda)\s+)+", re.IGNORECASE)
+_FILLER_LEAD_RE = re.compile(r"^(?:(?:to|the|my|your)\s+)+", re.IGNORECASE)
 
 
 def _match_anchor(target: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -512,7 +493,7 @@ def _detect_explicit_place_request(text: str, life: LifeEngine) -> tuple[str, di
     raw = text.strip()
     if not raw or "?" in raw:
         return None
-    m = _PLACE_GO_EN_RE.match(raw) or _PLACE_GO_HI_RE.match(raw)
+    m = _PLACE_GO_EN_RE.match(raw)
     if m is None:
         return None
     target = " ".join(m.group(1).strip().lower().replace("_", " ").split())
@@ -570,7 +551,7 @@ def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any
     return str(tres.get("result") or "Done.").strip().splitlines()[0]
 
 
-_SENT_BOUNDARY_RE = re.compile(r"(.*?[.?!।])(?:\s+|$)", re.DOTALL)
+_SENT_BOUNDARY_RE = re.compile(r"(.*?[.?!])(?:\s+|$)", re.DOTALL)
 
 
 class _LiveSpeaker:
@@ -629,7 +610,7 @@ class _LiveSpeaker:
             voice_single_voice=True,
             voice_model=cfg.voice_fallback_model or cfg.en_voice_model,
         )
-        spoken = self.bridge._prep_sentence(sent) if self.use_prep else sent
+        spoken = sent
         pcm, sr, sw, ch = synthesize_pcm(spoken, fb_cfg)
         if self._cancelled():
             return
@@ -679,7 +660,7 @@ class _LiveSpeaker:
                 if not self._cancelled():
                     self._play_piper_fallback(sent)
                 return
-        spoken = self.bridge._prep_sentence(sent) if self.use_prep else sent
+        spoken = sent
         pcm, sr, sw, ch = synthesize_pcm(spoken, self.voice_cfg)
         if self._cancelled():
             return
@@ -794,6 +775,104 @@ def build_anti_repetition_note(history: list[dict[str, Any]], max_recent: int = 
     return f"Vary your phrasing — do NOT repeat recent openings or endings ({'; '.join(rules)})."
 
 
+def _vibe_temperature(vibe: str, *, has_tools: bool = False) -> float:
+    """Return sampling temperature tuned to turn vibe and tool/grounding usage."""
+    if has_tools:
+        return 0.30
+    v = str(vibe or "").strip().lower()
+    if v == "focused_sharp":
+        return 0.30
+    if v == "warm_care":
+        return 0.45
+    return 0.58
+
+
+_HIST_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _norm_hist_key(text: str) -> str:
+    cleaned = _strip_expr_global(str(text or "")).strip().lower()
+    return re.sub(r"\s+", " ", cleaned).strip(" .,!?:;\"'()[]{}")
+
+
+def _word_overlap(norm_a: str, norm_b: str) -> float:
+    wa, wb = set(norm_a.split()), set(norm_b.split())
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / max(len(wa), len(wb))
+
+
+def _dedup_history_for_prompt(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Deduplicate repeated assistant closers, clones, >=75% overlap replies, and expr-demo loops for prompt only."""
+    if not history:
+        return []
+    out: list[dict[str, str]] = []
+    seen_closers: set[str] = set()
+    recent_closers: list[str] = []
+    seen_asst_full: set[str] = set()
+    recent_asst_norms: list[str] = []
+    seen_short_asst: set[str] = set()
+    expr_demo_count = 0
+    for item in history:
+        role = str(item.get("role") or "")
+        content = str(item.get("content") or "")
+        if role.lower() != "assistant":
+            out.append({"role": role, "content": content})
+            continue
+        prev_is_user = bool(out and out[-1]["role"].lower() == "user")
+        prev_user_txt = out[-1]["content"] if prev_is_user else ""
+        prev_user_words = prev_user_txt.strip().split()
+        is_expr_demo = (
+            prev_is_user
+            and 1 <= len(prev_user_words) <= 2
+            and _detect_req_expr(prev_user_txt) is not None
+        )
+        if is_expr_demo:
+            if expr_demo_count >= 1:
+                out.pop()
+                continue
+            expr_demo_count += 1
+        stripped = _strip_expr_global(content).strip()
+        full_key = _norm_hist_key(stripped)
+        if not full_key:
+            out.append({"role": role, "content": content})
+            continue
+        sents = [s.strip() for s in _HIST_SENT_SPLIT_RE.split(stripped) if s.strip()]
+        deduped_txt = content.strip()
+        tail_key = _norm_hist_key(sents[-1]) if sents else ""
+        if len(sents) >= 2:
+            if len(tail_key.split()) >= 3:
+                if tail_key in recent_closers[-4:] or tail_key in seen_closers:
+                    deduped_txt = " ".join(sents[:-1]).strip()
+                else:
+                    seen_closers.add(tail_key)
+                recent_closers.append(tail_key)
+        else:
+            if len(tail_key.split()) >= 3:
+                if tail_key in recent_closers[-4:]:
+                    deduped_txt = ""
+                else:
+                    seen_closers.add(tail_key)
+                recent_closers.append(tail_key)
+        norm_after = _norm_hist_key(deduped_txt)
+        if not norm_after:
+            if prev_is_user and (is_expr_demo or len(prev_user_words) <= 2):
+                out.pop()
+            continue
+        words_after = norm_after.split()
+        near_dup = len(words_after) >= 3 and any(_word_overlap(norm_after, prev) >= 0.75 for prev in recent_asst_norms[-6:])
+        if (norm_after in seen_asst_full) or near_dup or (len(words_after) <= 2 and norm_after in seen_short_asst):
+            if prev_is_user and (near_dup or is_expr_demo or len(prev_user_words) <= 2 or _norm_hist_key(prev_user_txt) == _norm_hist_key(content)):
+                out.pop()
+            continue
+        seen_asst_full.add(norm_after)
+        recent_asst_norms.append(norm_after)
+        if len(words_after) <= 2:
+            seen_short_asst.add(norm_after)
+        out.append({"role": role, "content": deduped_txt})
+    return out
+
+
 def _stream_buffered_impl(
     client: OllamaClient,
     msgs: list[dict[str, str]],
@@ -805,17 +884,41 @@ def _stream_buffered_impl(
     defer_emit: bool = False,
     repeat_penalty: float | None = 1.14,
     num_predict: int | None = None,
+    temperature: float | None = None,
 ) -> tuple[Any, str]:
     import inspect
     from assistant.entities.registry import extract_expression_tag
     state, buf, expr_sent, tag_tail = "pending", [], False, ""
+    emitted_acc, tag_gap = "", False
+
+    def _send_tok(piece: str) -> None:
+        nonlocal emitted_acc, tag_gap
+        if not piece:
+            return
+        out = piece
+        if emitted_acc and emitted_acc[-1] in " \t" and out[0] in " \t":
+            out = out.lstrip(" \t")
+            if not out:
+                return
+        if tag_gap:
+            joined = _join_stream_chunk(emitted_acc, out)
+            out = joined[len(emitted_acc):]
+            tag_gap = False
+            if not out:
+                return
+        emitted_acc += out
+        if not defer_emit:
+            emit("token", {"text": out})
+        if on_stream_tok is not None:
+            on_stream_tok(out)
+
     def _emit_clean(text: str, *, flush: bool = False) -> None:
-        nonlocal tag_tail
+        nonlocal tag_tail, tag_gap
         raw = tag_tail + text
         tag_tail = ""
         if not raw:
             return
-        if not flush and (pm := _PARTIAL_INLINE_TAG_RE.search(raw)) is not None and len(raw) - pm.start() < 28:
+        if not flush and (pm := _PARTIAL_INLINE_TAG_RE.search(raw)) is not None and len(raw) - pm.start() < 48:
             tag_tail, raw = raw[pm.start():], raw[:pm.start()]
         if not raw:
             return
@@ -823,37 +926,25 @@ def _stream_buffered_impl(
             from assistant.ui.envelope import _EXPR_FIND_RE
             pos = 0
             for m in _EXPR_FIND_RE.finditer(raw):
-                seg = _strip_all_expr_tags(raw[pos:m.start()])
+                seg = _strip_expr_stream(raw[pos:m.start()])
                 if seg:
-                    if not defer_emit:
-                        emit("token", {"text": seg + " " if m.end() < len(raw) else seg})
-                    if on_stream_tok is not None:
-                        on_stream_tok(seg + " " if m.end() < len(raw) else seg)
+                    _send_tok(seg)
                 tok = (m.group(1) or m.group(2) or "").strip().lower()
                 if tok and on_inline_expr is not None:
                     on_inline_expr(_resolve_expr(tok))
+                tag_gap = bool(emitted_acc)
                 pos = m.end()
-            tail = _strip_all_expr_tags(raw[pos:])
+            tail = _strip_expr_stream(raw[pos:])
             if tail:
-                if pos == 0 and raw[0].isspace():
-                    tail = " " + tail
-                if not raw.rstrip().endswith("]") and raw[-1].isspace():
-                    tail = tail + " "
-                if not defer_emit:
-                    emit("token", {"text": tail})
-                if on_stream_tok is not None:
-                    on_stream_tok(tail)
+                _send_tok(tail)
             return
         elif "_" in raw:
-            clean = _strip_expr_global(raw)
+            clean = _strip_expr_stream(raw)
         else:
             clean = raw
         if not clean:
             return
-        if not defer_emit:
-            emit("token", {"text": clean})
-        if on_stream_tok is not None:
-            on_stream_tok(clean)
+        _send_tok(clean)
     def on_tok(chunk: str) -> None:
         nonlocal state, expr_sent
         if state == "stream":
@@ -873,11 +964,11 @@ def _stream_buffered_impl(
                 while rem.startswith("["):
                     close = rem.find("]")
                     if close < 0:
-                        if len(rem) < 28:
+                        if len(rem) < 48:
                             return
                         break
                     rem = rem[close + 1:].lstrip()
-                if rem.startswith("[") and "]" not in rem and len(rem) < 28:
+                if rem.startswith("[") and "]" not in rem and len(rem) < 48:
                     return
                 if not rem and len(s) < 64:
                     return
@@ -885,6 +976,10 @@ def _stream_buffered_impl(
                 return
             inline_expr, _ = _extract_inline_expr(c)
             expr_name, rest = extract_expression_tag(c)
+            if rest and "[" in rest:
+                from assistant.ui.envelope import _EXPR_TAG_RE
+                while (ml := _EXPR_TAG_RE.match(rest)) is not None and ml.start() == 0:
+                    rest = rest[ml.end():]
             if rest and c[-1].isspace() and not rest[-1].isspace():
                 rest = rest + " "
             chosen_expr = inline_expr if ("][" in c and inline_expr) else (expr_name or inline_expr)
@@ -908,11 +1003,13 @@ def _stream_buffered_impl(
             opt_kw["repeat_penalty"] = repeat_penalty
         if num_predict is not None and "num_predict" in params:
             opt_kw["num_predict"] = int(num_predict)
+        if temperature is not None and "temperature" in params:
+            opt_kw["temperature"] = float(temperature)
     except (TypeError, ValueError):
         pass
     res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think, **opt_kw)
     if think and res.ok and not res.content.strip():
-        emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf, tag_tail = "pending", [], ""
+        emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf, tag_tail, emitted_acc, tag_gap = "pending", [], "", "", False
         res = client.chat_stream(msgs, think=False, on_token=on_tok, **opt_kw)
     if state == "pending" and buf:
         leftover = "".join(buf)
@@ -1080,7 +1177,7 @@ class UIBridge:
             return 400, {"ok": False, "error": "user_text and reply are required."}
         ent_id = str(body.get("entity_id") or self.active_entity()["id"]).strip().lower() or "aria"
         raw_lang = str(body.get("lang") or "").strip().lower()
-        lang = raw_lang if raw_lang in {"en", "hinglish"} else resolve_reply_language(user_text, "en")
+        lang = "en"
         vibe = str(body.get("vibe") or "").strip().lower()
         category = str(body.get("category") or "").strip().lower() or None
         split = str(body.get("split") or "train").strip().lower()
@@ -1799,11 +1896,12 @@ class UIBridge:
         defer_emit: bool = False,
         repeat_penalty: float | None = 1.14,
         num_predict: int | None = None,
+        temperature: float | None = None,
     ) -> tuple[Any, str]:
         return _stream_buffered_impl(
             client, msgs, think, emit,
             on_stream_tok=on_stream_tok, on_expr=on_expr, on_inline_expr=on_inline_expr, defer_emit=defer_emit,
-            repeat_penalty=repeat_penalty, num_predict=num_predict,
+            repeat_penalty=repeat_penalty, num_predict=num_predict, temperature=temperature,
         )
 
     def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
@@ -2136,7 +2234,8 @@ class UIBridge:
                 worlds_3d=bool(self.cfg.feature_worlds_3d),
             )
             c_router_ms = (time.monotonic() - t_rc) * 1000.0
-            speak_mode = intent["speak_mode"]
+            orig_speak_mode = intent["speak_mode"]
+            speak_mode = orig_speak_mode
             cam_mode = intent["camera"]
             clean_prompt = intent["clean_prompt"]
             if mode_toggle is not None and not clean_prompt:
@@ -2154,11 +2253,9 @@ class UIBridge:
                     self._emit_expression_event(emit, ent_id, rep_expr)
                     emit("token", {"text": reply, "replay": True})
                     self._speak_reply_sse(reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=rep_expr)
-                else:
-                    reply = "Nothing to repeat yet — ask me something first!"
-                    self._emit_expression_event(emit, ent_id, "curious_tilt")
-                    emit("token", {"text": reply})
-                return
+                    return
+                speak_mode = "none"
+                clean_prompt = message
             if speak_mode == "say_exact" and intent["say_text"]:
                 reply = intent["say_text"]
                 uname = (self.cfg.persona_user_name or "").strip()
@@ -2167,10 +2264,10 @@ class UIBridge:
                 say_expr = infer_expression(reply, message)
                 self._emit_expression_event(emit, ent_id, say_expr)
                 emit("token", {"text": reply})
-                memory.add_chat_message(sid, "user", message, entity_id=ent_id)
-                memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
                 self._speak_reply_sse(reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=say_expr)
                 return
+            if not clean_prompt and speak_mode == "speak_reply" and cam_mode == "keep" and not intent["move_place"] and not intent["move_anchor"]:
+                clean_prompt = message
             if not clean_prompt:
                 if cam_mode == "closeup":
                     reply = "Right here — what's up?"
@@ -2262,7 +2359,7 @@ class UIBridge:
                 " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
                 if is_showcase else (
                     f' Your avatar IS currently displaying the "{req_expr}" facial expression on screen. '
-                    "React playfully in 1 short sentence — never say your face is not animated."
+                    "React naturally in 1 fresh short sentence without reusing wording from your previous reply — never say your face is not animated."
                     if req_expr else ""
                 )
             )
@@ -2271,7 +2368,8 @@ class UIBridge:
                 if is_unrigged else ""
             )
             turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + req_expr_note + unrigged_note
-            msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+            prompt_history = _dedup_history_for_prompt(history)
+            msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *prompt_history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
             expr_emitted = False
             turn_expr = req_expr or vibe["expression_hint"]
             if is_showcase:
@@ -2345,18 +2443,23 @@ class UIBridge:
                 nonlocal c_ttft_ms
                 if c_ttft_ms < 0: c_ttft_ms = (time.monotonic() - t_lc) * 1000.0
                 if pipe_streamer is not None:
-                    pipe_streamer.feed(_clean_assistant_reply(chunk) if "\n" in chunk else _REPLY_EMOJI_RE.sub("", chunk))
+                    pipe_chunk = _META_LEAK_RE.sub("", _strip_expr_stream(chunk)) if ("\n" in chunk or "[" in chunk) else chunk
+                    pipe_streamer.feed(_REPLY_EMOJI_RE.sub("", pipe_chunk))
             def _on_pipe_inline_expr(expr: str) -> None:
                 if pipe_streamer is not None:
                     pipe_streamer.set_pending_expression(expr)
-            chat_think = should_think(effective_msg, mode) and active_ent["kind"] != "pet"
+            chat_think = False if orig_speak_mode in {"say_exact", "repeat_last"} else (should_think(effective_msg, mode) and active_ent["kind"] != "pet")
             chat_num_predict = pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
+            chat_temp = _vibe_temperature(vibe_name, has_tools=bool(kb_hits))
+            if req_expr:
+                chat_num_predict = min(chat_num_predict, 56)
+                chat_temp = 0.48
             res, state = self._stream_buffered(
                 client, msgs, chat_think, emit,
                 on_stream_tok=(_on_pipe_tok if use_kokoro_pipe else None),
                 on_expr=_on_expr,
                 on_inline_expr=(_on_pipe_inline_expr if use_kokoro_pipe else None),
-                defer_emit=want_speak, num_predict=chat_num_predict,
+                defer_emit=want_speak, repeat_penalty=1.14, num_predict=chat_num_predict, temperature=chat_temp,
             )
             c_llm_ms = (time.monotonic() - t_lc) * 1000.0
             if not res.ok:
@@ -2464,15 +2567,8 @@ class UIBridge:
         return (proc, wav, lang) if proc is not None and wav is not None else None
 
     def _prep_sentence(self, sentence: str) -> str:
-        raw = sentence.strip()
-        if not raw:
-            return sentence
-        limit = min(140, max(48, len(raw) * 3))
-        prompt = "Convert to natural phonetic Devanagari for Hindi TTS (English words phonetically too). Output ONLY the converted line."
-        res = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, limit, self.cfg.timeout_s, temperature=self.cfg.temperature).chat(
-            [{"role": "system", "content": prompt}, {"role": "user", "content": raw}], think=False
-        )
-        return res.content.strip() if res.ok and res.content.strip() else sentence
+        """English-only runtime: pass sentence straight through without Devanagari prep."""
+        return sentence
 
     def _speak_sentences(
         self,
@@ -2739,8 +2835,6 @@ class UIBridge:
                 vsay_expr = infer_expression(reply, cleaned)
                 self._emit_expression_event(emit, ent_id, vsay_expr)
                 emit("token", {"text": reply})
-                memory.add_chat_message(sid, "user", cleaned, entity_id=ent_id)
-                memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
                 self._speak_reply_sse(reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=vsay_expr)
                 self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": None}
                 return
@@ -2771,7 +2865,7 @@ class UIBridge:
                 kb_blk, kb_hits = self._kb_hits(effective_v, reg) if active_ent["kind"] != "pet" else ("", [])
                 if kb_hits: emit("kb", {"hits": kb_hits})
                 if filler_thread is None and self.thinking_fillers and not skip_tts and active_ent["kind"] != "pet":
-                    use_think = should_think_voice(effective_v, self.think_mode)
+                    use_think = False if intent_v["speak_mode"] in {"say_exact", "repeat_last"} else should_think_voice(effective_v, self.think_mode)
                     started = _start_filler_pair(ent_id, voice_cfg, active_lang, effective_v, wav_dur_f=wav_dur, use_think=use_think, kb_hit=bool(kb_hits))
                     if not started and filler_cache_miss and self._client_override is None:
                         print("[FILLERS] no cached filler available for this turn (warming priority set)", flush=True)
@@ -2807,7 +2901,7 @@ class UIBridge:
                     " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
                     if is_showcase_v else (
                         f' Your avatar IS currently displaying the "{req_expr_v}" facial expression on screen. '
-                        "React playfully in 1 short sentence — never say your face is not animated."
+                        "React naturally in 1 fresh short sentence without reusing wording from your previous reply — never say your face is not animated."
                         if req_expr_v else ""
                     )
                 )
@@ -2816,7 +2910,7 @@ class UIBridge:
                     if is_unrigged_v else ""
                 )
                 voice_turn_expr = req_expr_v or vibe_v["expression_hint"]
-                voice_think = should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet"
+                voice_think = False if intent_v["speak_mode"] in {"say_exact", "repeat_last"} else (should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet")
                 voice_hint_txt = _VOICE_REPLY_HINT
                 static_sys_v, dynamic_sys_v = build_prompt_parts(
                     _entity_system_prompt(self.cfg, active_ent, lang="en") + "\n\n" + voice_hint_txt,
@@ -2824,7 +2918,8 @@ class UIBridge:
                     vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
                 )
                 turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
-                msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *history, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
+                prompt_history_v = _dedup_history_for_prompt(history)
+                msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *prompt_history_v, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
                 v_pipe: Any = None
                 v_pipe_audio_sent = False
                 v_ttft_ms = -1.0
@@ -2900,7 +2995,8 @@ class UIBridge:
                     nonlocal v_ttft_ms
                     if v_ttft_ms < 0: v_ttft_ms = (time.monotonic() - t_lv) * 1000.0
                     if v_pipe is not None:
-                        v_pipe.feed(_REPLY_EMOJI_RE.sub("", chunk))
+                        pipe_chunk = _META_LEAK_RE.sub("", _strip_expr_stream(chunk)) if ("\n" in chunk or "[" in chunk) else chunk
+                        v_pipe.feed(_REPLY_EMOJI_RE.sub("", pipe_chunk))
                     elif live_speaker is not None:
                         live_speaker.feed(chunk)
                 def _on_v_inline_expr(expr: str) -> None:
@@ -2908,13 +3004,17 @@ class UIBridge:
                         v_pipe.set_pending_expression(expr)
                 try:
                     voice_num_predict = pick_num_predict(effective_v, default_predict=self.cfg.num_predict, think=voice_think)
+                    voice_temp = _vibe_temperature(voice_vibe_name, has_tools=bool(kb_hits))
+                    if req_expr_v:
+                        voice_num_predict = min(voice_num_predict, 56)
+                        voice_temp = 0.48
                     res, state = self._stream_buffered(
                         client, msgs, voice_think, _safe_emit,
                         on_stream_tok=(_on_v_tok if (v_pipe is not None or live_speaker is not None) else None),
                         on_expr=_on_expr_v,
                         on_inline_expr=(_on_v_inline_expr if v_pipe is not None else None),
                         defer_emit=is_edge_batch and (live_speaker is None),
-                        num_predict=voice_num_predict,
+                        repeat_penalty=1.14, num_predict=voice_num_predict, temperature=voice_temp,
                     )
                 finally:
                     v_llm_ms = (time.monotonic() - t_lv) * 1000.0

@@ -247,13 +247,8 @@ class TestMilestone6(unittest.TestCase):
 
     def test_edge_provider_hints_decode_and_piper_fallback(self) -> None:
         import types
-        from assistant.voice.providers.edge_provider import EdgeTTSProvider, apply_hinglish_hints
+        from assistant.voice.providers.edge_provider import EdgeTTSProvider
         from assistant.voice.tts import TTSError, synthesize_pcm
-
-        self.assertEqual(
-            apply_hinglish_hints("Kya kar rahe ho, kyun nahi aaye kyunki kya?"),
-            "Kyaa kar rahe ho, kyoon nahi aaye kyoonki kyaa?",
-        )
 
         seen: dict[str, object] = {}
 
@@ -277,10 +272,10 @@ class TestMilestone6(unittest.TestCase):
             patch.dict(sys.modules, {"edge_tts": fake_edge}),
             patch("assistant.voice.providers.edge_provider.subprocess.run", return_value=fake_proc) as mock_ff,
         ):
-            pcm, sr, sw, ch = EdgeTTSProvider().synthesize_pcm("**Kya** haal\nkyun?", edge_cfg)
+            pcm, sr, sw, ch = EdgeTTSProvider().synthesize_pcm("**Hello** there\nfriend?", edge_cfg)
         self.assertEqual((sr, sw, ch), (24000, 2, 1))
         self.assertEqual(pcm, fake_pcm)
-        self.assertEqual(seen["text"], "Kyaa haal kyoon?")
+        self.assertEqual(seen["text"], "Hello there friend?")
         self.assertEqual(seen["voice"], "en-IN-NeerjaNeural")
         self.assertEqual(seen["rate"], "+4%")
         self.assertEqual(mock_ff.call_args.args[0][0], "ffmpeg")

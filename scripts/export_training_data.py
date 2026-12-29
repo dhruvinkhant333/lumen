@@ -20,7 +20,7 @@ from assistant.memory.store import (  # noqa: E402
 
 DEFAULT_DB = REPO_ROOT / "data" / "memory.db"
 DEFAULT_OUT_DIR = REPO_ROOT / "data" / "exports"
-DEFAULT_SYSTEM = "You are Aria, a sharp, warm, playful close friend speaking naturally in crisp English (or polite feminine Roman-script Hinglish when asked)."
+DEFAULT_SYSTEM = "You are Aria, a sharp, warm, playful close friend speaking naturally in crisp everyday English."
 
 
 def _norm_key(*parts: str) -> tuple[str, ...]:

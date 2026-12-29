@@ -8,6 +8,7 @@ from typing import Any
 
 from assistant.config import Config
 from assistant.entities.registry import _EXPR_NAMES
+from assistant.ui.envelope import join_stream_chunk
 from assistant.voice.tts import TTSError, compress_pauses, pcm_duration_ms, strip_markdown
 
 KOKORO_SAMPLE_RATE = 24000
@@ -45,6 +46,7 @@ _EMOJI_RE = re.compile(
     flags=re.UNICODE,
 )
 _MD_STRIP_RE = re.compile(r"[*`#]+")
+_INVISIBLE_FMT_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad]+")
 _WS_RE = re.compile(r"\s+")
 _PHONEME_VISEME_MAP: dict[str, tuple[str, float]] = {
     "a": ("aa", 0.95), "ɑ": ("aa", 0.95), "æ": ("aa", 0.92), "ʌ": ("aa", 0.85),
@@ -95,9 +97,18 @@ def _strip_all_stage_tags(text: str) -> str:
     return re.sub(r"\s+([,.;!?])", r"\1", cleaned).strip()
 
 
+def strip_invisible_chars(text: str) -> str:
+    """Strip zero-width and invisible Unicode format characters before splitting or Kokoro synthesis."""
+    return _INVISIBLE_FMT_RE.sub("", str(text or ""))
+
+
+def _has_speakable_text(text: str) -> bool:
+    return any(ch.isalnum() for ch in str(text or ""))
+
+
 def sanitize_tts_text(text: str) -> str:
-    """Strip ALL stacked/inline expression tags, emojis, pictographs, ZWJ/variation selectors, and stray markdown before Kokoro."""
-    cleaned = _strip_all_stage_tags(str(text or ""))
+    """Strip invisible format chars, expression tags, emojis, pictographs, and stray markdown before Kokoro."""
+    cleaned = strip_invisible_chars(_strip_all_stage_tags(str(text or "")))
     cleaned = _EMOJI_RE.sub("", strip_markdown(cleaned))
     cleaned = _MD_STRIP_RE.sub("", cleaned)
     return _WS_RE.sub(" ", cleaned).strip()
@@ -212,9 +223,9 @@ def _synth_with_visemes(
     text: str, cfg: Config, *, voice: str | None = None, expression: str | None = None,
     char_offset: int = 0, time_offset_ms: int = 0,
 ) -> tuple[bytes, int, list[dict[str, Any]], list[dict[str, Any]]]:
-    display = str(text or "").strip()
+    display = strip_invisible_chars(text).strip()
     clean = sanitize_tts_text(display)
-    if not clean: raise TTSError("Nothing to speak.")
+    if not clean or not _has_speakable_text(clean): raise TTSError("Nothing to speak.")
     m_path, v_path = resolve_kokoro_paths(cfg)
     if not (m_path.is_file() and v_path.is_file()): raise TTSError("Kokoro model files not found.")
     inst = _get_kokoro(m_path, v_path)
@@ -248,8 +259,11 @@ _ORIG_SYNTH_PCM = synthesize_pcm
 
 
 def split_kokoro_sentences(text: str) -> list[str]:
-    display = str(text or "").strip()
-    return [s for m in _SENT_RE.finditer(display) if (s := m.group(0).strip()) and sanitize_tts_text(s)]
+    display = strip_invisible_chars(text).strip()
+    return [
+        s for m in _SENT_RE.finditer(display)
+        if (s := m.group(0).strip()) and _has_speakable_text(sanitize_tts_text(s))
+    ]
 
 
 class SentenceChunker:
@@ -266,8 +280,8 @@ class SentenceChunker:
             self._pending_expr = resolved
 
     def _emit_seg(self, raw_seg: str, out: list[tuple[str | None, str]]) -> None:
-        clean = _strip_all_stage_tags(raw_seg)
-        if clean and sanitize_tts_text(clean):
+        clean = _strip_all_stage_tags(strip_invisible_chars(raw_seg))
+        if clean and _has_speakable_text(sanitize_tts_text(clean)):
             self._first_emitted = True
             out.append((self._pending_expr, clean))
 
@@ -317,9 +331,10 @@ class SentenceChunker:
             break
 
     def feed_segments(self, chunk: str) -> list[tuple[str | None, str]]:
-        if not chunk:
+        cleaned = strip_invisible_chars(chunk)
+        if not cleaned:
             return []
-        self._buf += chunk
+        self._buf += cleaned
         out: list[tuple[str | None, str]] = []
         self._drain(out, flush=False)
         return out
@@ -374,6 +389,7 @@ class KokoroSentenceStreamer:
         self.first_audio_ms = -1.0
         self.total_dur_ms = 0
         self.all_cues: list[dict[str, Any]] = []
+        self.emitted_text = ""
         self.segments_emitted = 0
 
     def _stopped(self) -> bool:
@@ -402,8 +418,8 @@ class KokoroSentenceStreamer:
             self.feed_sentence(sent, expression=seg_expr)
 
     def feed_sentence(self, sent: str, *, expression: str | None = None) -> None:
-        clean = _strip_all_stage_tags(str(sent or ""))
-        if not clean or not sanitize_tts_text(clean) or self._stopped():
+        clean = _strip_all_stage_tags(strip_invisible_chars(sent))
+        if not clean or not _has_speakable_text(sanitize_tts_text(clean)) or self._stopped():
             return
         if self.llm_s1_ms < 0:
             self.llm_s1_ms = (time.monotonic() - self.t0) * 1000.0
@@ -447,6 +463,8 @@ class KokoroSentenceStreamer:
                 if item is None:
                     break
                 sent, seg_expr = item
+                if not _has_speakable_text(sanitize_tts_text(sent)):
+                    continue
                 use_expr = seg_expr or self.expression
                 ts0 = time.monotonic()
                 if self._synth_fn is not None:
@@ -487,13 +505,19 @@ class KokoroSentenceStreamer:
                 if self._stopped():
                     break
                 idx, sent, seg_expr, pcm, dur_ms, raw_cues, raw_vis = item
+                if self.emitted_text:
+                    joined = join_stream_chunk(self.emitted_text, sent)
+                    char_off = len(joined) - len(sent)
+                    self.emitted_text = joined
+                else:
+                    char_off = 0
+                    self.emitted_text = sent
                 shifted = [
                     {**c, "time_ms": c["time_ms"] + self.total_dur_ms, "start_ms": c["start_ms"] + self.total_dur_ms,
                      "end_ms": c["end_ms"] + self.total_dur_ms, "char_start": c["char_start"] + char_off, "char_end": c["char_end"] + char_off}
                     for c in raw_cues
                 ]
                 self.all_cues.extend(shifted)
-                char_off += len(sent) + 1
                 if idx == 0:
                     if self.pre_wait is not None:
                         self.pre_wait()

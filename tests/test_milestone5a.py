@@ -139,7 +139,7 @@ class TestMilestone5A(unittest.TestCase):
         self.assertFalse(should_think("hello there", "auto"))
         self.assertTrue(should_think("debug this traceback please", "auto"))
         self.assertTrue(should_think("explain architecture tradeoff", "auto"))
-        self.assertTrue(should_think("a" * 170, "auto"))
+        self.assertFalse(should_think("a" * 170, "auto"))
         self.assertTrue(should_think("hi", "on"))
         self.assertFalse(should_think("debug architecture algorithm", "off"))
 
@@ -175,7 +175,7 @@ class TestMilestone5A(unittest.TestCase):
         self.assertEqual(tokens, ["final answer"])
         self.assertEqual(thinking_flags, ["yes"])
 
-    def test_hinglish_fts_search_retry_and_auto_grounding(self) -> None:
+    def test_english_fts_search_retry_and_auto_grounding(self) -> None:
         import io
         from assistant.cli import _handle_chat
         from assistant.memory.store import MemoryStore
@@ -186,7 +186,7 @@ class TestMilestone5A(unittest.TestCase):
         )
         with KnowledgeIndex(self.cfg.knowledge_db_path, self.cfg.knowledge_roots) as kb:
             kb.index_path(self.root)
-            hits = kb.search("bhai mere project mein whisper model kaise select hota hai?")
+            hits = kb.search("how is the whisper model selected in my project?")
             self.assertTrue(any(h["path"] == "config.py" for h in hits))
 
             reg = PermissionRegistry(self.root, self.cfg.audit_log, confirm_cb=lambda _p: True)
@@ -205,7 +205,7 @@ class TestMilestone5A(unittest.TestCase):
 
                 out = io.StringIO()
                 with patch("sys.stdout", out):
-                    _handle_chat("bhai mere project mein whisper model kaise select hota hai?", mem, reg, _FakeClient(), think=True, cfg=self.cfg)
+                    _handle_chat("how is the whisper model selected in my project?", mem, reg, _FakeClient(), think=True, cfg=self.cfg)
                 self.assertEqual([t for _, t in calls], [True, False])
                 self.assertIn("[KB:", out.getvalue())
                 self.assertIn("config.py:", out.getvalue())

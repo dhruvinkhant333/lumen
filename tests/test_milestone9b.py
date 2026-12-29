@@ -164,7 +164,7 @@ class TestMilestone9B(unittest.TestCase):
         for code_q in (
             "where is PermissionRegistry defined in src/assistant?",
             "how does server.py handle /api/life?",
-            "bhai mere project mein whisper model kaise select hota hai?",
+            "how is the whisper model selected in my project?",
             "check `companion.json` settings",
             "got a traceback in chat loop",
         ):

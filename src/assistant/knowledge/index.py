@@ -21,11 +21,9 @@ _CAMEL_RE_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_RE_2 = re.compile(r"([a-z0-9])([A-Z])")
 _SCHEMA_VERSION = "2"
 _STOPWORDS = frozenset({
-    "bhai", "yaar", "mere", "mera", "meri", "mein", "me", "kaise", "kya", "kyu",
-    "hota", "hoti", "hai", "hain", "ka", "ki", "ke", "ko", "se", "pe", "par",
-    "aur", "ek", "the", "is", "are", "in", "on", "of", "to", "for", "how",
+    "the", "is", "are", "in", "on", "of", "to", "for", "how",
     "does", "do", "my", "this", "that", "what", "why", "where", "project",
-    "tell", "explain", "bata", "batao",
+    "tell", "explain", "me",
 })
 _KB_FILE_RE = re.compile(r"\b[\w.-]+\.(?:py|js|css|md|html|json|toml|ya?ml)\b", re.IGNORECASE)
 _KB_PATH_RE = re.compile(r"(?:^|[\s\"'`(])(?:src|tests|docs|data)/", re.IGNORECASE)
@@ -41,9 +39,7 @@ _KB_INTENT_RE = re.compile(
     r"|\bhow does\b.{1,50}\b(?:work in|handle|route)\b"
     r"|\b(?:defined|implemented) in\b"
     r"|\b(?:which|what) file\b"
-    r"|\b(?:traceback|stack\s*trace|syntax\s*error|type\s*error|value\s*error|import\s*error|key\s*error|attribute\s*error|name\s*error|error in)\b"
-    r"|\b(?:mere|hamare|apne|is)\s+(?:project|repo|codebase|code)\s+(?:mein|me|ka|ki|ke)\b"
-    r"|\b(?:kaha|kahan)\s+(?:defined|implemented|likha)\b",
+    r"|\b(?:traceback|stack\s*trace|syntax\s*error|type\s*error|value\s*error|import\s*error|key\s*error|attribute\s*error|name\s*error|error in)\b",
     re.IGNORECASE,
 )
 
