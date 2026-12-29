@@ -155,23 +155,49 @@ class TestMilestone16A(unittest.TestCase):
             self.assertEqual(code, 200)
             for marker in (
                 'id="top-pill"',
-                'id="left-rail"',
-                'id="glass-drawer"',
+                'id="hub-open-btn"',
+                'id="hub-modal-backdrop"',
+                'id="hub-modal"',
+                'id="hub-close"',
                 'id="monitor-card"',
-                'id="tab-monitor"',
-                'data-drawer-tab="monitor"',
+                'id="monitor-body"',
+                'id="monitor-close"',
+                'data-drawer-tab="knowledge"',
+                'data-drawer-tab="memory"',
+                'data-drawer-tab="reminders"',
+                'data-drawer-tab="audit"',
+                'data-drawer-tab="settings"',
+                'data-mem-sub="saved"',
+                'data-mem-sub="learned"',
                 'id="chat-action-bar"',
                 'id="health-pill"',
             ):
                 self.assertIn(marker, html)
+            self.assertNotIn('id="left-rail"', html)
+            self.assertNotIn('id="glass-drawer"', html)
             self.assertIsNone(re.search(r"https?://", html, re.IGNORECASE))
 
             code, css = _http_get(f"{base}/static/layout.css")
             self.assertEqual(code, 200)
-            for sel in (".top-pill", ".left-rail", ".telemetry-ring-wrap", ".chat-action-bar", ".pstate-idle", ".pstate-active", ".pstate-throttled"):
+            for sel in (".top-pill", ".monitor-tile", ".hub-modal", ".hub-tabs", ".hub-tab", ".telemetry-ring-wrap", ".chat-action-bar", ".pstate-idle", ".pstate-active", ".pstate-throttled"):
                 self.assertIn(sel, css)
             self.assertNotIn("backdrop-filter", css.split("/* Milestone 15B:", 1)[1])
             self.assertNotIn("backdrop-filter", css.split(".bubble {", 1)[1].split("}", 1)[0])
+            for inner_sel in (".item-card {", ".hub-tab {", ".settings-card {", ".monitor-meta-row {"):
+                self.assertNotIn("backdrop-filter", css.split(inner_sel, 1)[1].split("}", 1)[0])
+
+            code, app_js = _http_get(f"{base}/static/app.js")
+            self.assertEqual(code, 200)
+            self.assertIn('toLowerCase() === "k"', app_js)
+            self.assertIn('ev.key === "Escape"', app_js)
+            self.assertIn("toggleMonitorCard", app_js)
+            self.assertNotIn("glass-drawer", app_js)
+
+            code, cam_js = _http_get(f"{base}/static/vrm_camera.js")
+            self.assertEqual(code, 200)
+            self.assertIn("monitor-card", cam_js)
+            self.assertNotIn("glass-drawer", cam_js)
+            self.assertNotIn("left-rail", cam_js)
 
             code, up_js = _http_get(f"{base}/static/utility_panels.js")
             self.assertEqual(code, 200)

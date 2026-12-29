@@ -30,7 +30,7 @@ async function copyText(text, btn) {
 
 export function createUtilityPanels({ runConfirmedAction } = {}) {
   const $ = (id) => document.getElementById(id);
-  const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-card"));
+  const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-body") || $("monitor-card"));
   const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge");
   const kbReindexBtn = $("kb-reindex-btn"), kbRefreshBtn = $("kb-refresh"), kbRootsList = $("kb-roots-list");
   const kbAddForm = $("kb-add-form"), kbAddInput = $("kb-add-input"), kbAddError = $("kb-add-error");

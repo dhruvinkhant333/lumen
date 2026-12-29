@@ -21,9 +21,16 @@ const entityQuickBar = document.getElementById("entity-quick-bar");
 const statePill = document.getElementById("state-pill");
 const cleanViewBtn = document.getElementById("clean-view-btn");
 const restoreUiBtn = document.getElementById("restore-ui-btn");
-const glassDrawer = document.getElementById("glass-drawer");
+const healthPill = document.getElementById("health-pill");
+const monitorCard = document.getElementById("monitor-card");
+const monitorClose = document.getElementById("monitor-close");
+const hubOpenBtn = document.getElementById("hub-open-btn");
+const hubModalBackdrop = document.getElementById("hub-modal-backdrop");
+const hubModal = document.getElementById("hub-modal");
+const hubClose = document.getElementById("hub-close");
 const drawerTitle = document.getElementById("drawer-title");
-const drawerClose = document.getElementById("drawer-close");
+const memSavedPane = document.getElementById("mem-saved-pane");
+const tabLearned = document.getElementById("tab-learned");
 const remBadge = document.getElementById("rem-badge");
 
 const feed = document.getElementById("chat-feed");
@@ -73,7 +80,9 @@ let inFlightCount = 0;
 let activeConfirmId = null;
 let pollTimer = null;
 let appliedServerUi = false;
-let openDrawerTab = "monitor";
+let openDrawerTab = "knowledge";
+let memSubTab = "saved";
+let hubOpen = false;
 
 function headers() {
   return { "Content-Type": "application/json", "X-Companion-Token": TOKEN };
@@ -157,45 +166,89 @@ function setCleanView(on) {
   if (on) closeDrawer();
 }
 
+function toggleMonitorCard(force) {
+  if (!monitorCard) return;
+  const shouldHide = typeof force === "boolean" ? !force : !monitorCard.classList.contains("hidden");
+  monitorCard.classList.toggle("hidden", shouldHide);
+  healthPill?.setAttribute("aria-expanded", String(!shouldHide));
+  if (!shouldHide) utilityPanels.refreshHealth();
+}
+
 function closeDrawer() {
-  openDrawerTab = null;
-  glassDrawer.classList.add("hidden");
-  document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.classList.remove("active"));
+  hubOpen = false;
+  hubModalBackdrop?.classList.add("hidden");
+  hubModal?.classList.add("hidden");
+  hubOpenBtn?.classList.remove("active");
+  hubOpenBtn?.setAttribute("aria-expanded", "false");
   if (AriaPresence.setEditMode) AriaPresence.setEditMode(false);
 }
 
+function openHubModal(tab) {
+  hubOpen = true;
+  hubModalBackdrop?.classList.remove("hidden");
+  hubModal?.classList.remove("hidden");
+  hubOpenBtn?.classList.add("active");
+  hubOpenBtn?.setAttribute("aria-expanded", "true");
+  switchDrawerTab(tab || openDrawerTab || "knowledge");
+}
+
+function toggleHubModal() {
+  if (hubOpen) closeDrawer();
+  else openHubModal();
+}
+
 const DRAWER_TITLES = {
-  monitor: "System Monitor",
-  memory: "Saved Memories",
-  learned: "Learned & Episodes",
-  reminders: "Reminders",
   knowledge: "Knowledge & Folders",
+  memory: "Memory",
+  reminders: "Reminders",
   audit: "Audit Log",
   settings: "Settings",
 };
 
-function switchDrawerTab(tab, allowToggle = false) {
-  if (allowToggle && openDrawerTab === tab) { closeDrawer(); return; }
-  openDrawerTab = tab;
-  drawerTitle.textContent = DRAWER_TITLES[tab] || "Panel";
-  glassDrawer.classList.remove("hidden");
-  document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.classList.toggle("active", b.dataset.drawerTab === tab));
-  memAddToggle.classList.toggle("hidden", tab !== "memory");
-  memRefresh.classList.toggle("hidden", tab !== "memory");
-  reflectBtn.classList.toggle("hidden", tab !== "learned");
-  remRefresh.classList.toggle("hidden", tab !== "reminders");
-  kbRefresh.classList.toggle("hidden", tab !== "knowledge");
-  auditRefresh.classList.toggle("hidden", tab !== "audit");
-  for (const name of ["monitor", "memory", "learned", "reminders", "knowledge", "audit", "settings"]) {
-    document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tab);
+function syncMemoryHeaderActions() {
+  const inMemory = openDrawerTab === "memory";
+  memAddToggle.classList.toggle("hidden", !inMemory || memSubTab !== "saved");
+  memRefresh.classList.toggle("hidden", !inMemory || memSubTab !== "saved");
+  reflectBtn.classList.toggle("hidden", !inMemory || memSubTab !== "learned");
+}
+
+function switchMemorySubTab(sub, shouldLoad = true) {
+  memSubTab = sub === "learned" ? "learned" : "saved";
+  document.querySelectorAll("[data-mem-sub]").forEach((b) => {
+    const active = b.dataset.memSub === memSubTab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  memSavedPane?.classList.toggle("hidden", memSubTab !== "saved");
+  tabLearned?.classList.toggle("hidden", memSubTab !== "learned");
+  syncMemoryHeaderActions();
+  if (shouldLoad) {
+    if (memSubTab === "learned") loadLearning();
+    else loadMemories();
   }
-  if (tab === "monitor") utilityPanels.refreshHealth();
-  else if (tab === "memory") loadMemories();
-  else if (tab === "learned") loadLearning();
-  else if (tab === "reminders") loadReminders();
-  else if (tab === "knowledge") utilityPanels.loadKbRoots();
-  else if (tab === "audit") utilityPanels.loadAudit();
-  else if (tab === "settings") { settingsCtrl.loadWorld(); settingsCtrl.loadAssistantSettings(); }
+}
+
+function switchDrawerTab(tab) {
+  const next = DRAWER_TITLES[tab] ? tab : "knowledge";
+  openDrawerTab = next;
+  drawerTitle.textContent = DRAWER_TITLES[next] || "Hub";
+  document.querySelectorAll("[data-drawer-tab]").forEach((b) => {
+    const active = b.dataset.drawerTab === next;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  syncMemoryHeaderActions();
+  remRefresh.classList.toggle("hidden", next !== "reminders");
+  kbRefresh.classList.toggle("hidden", next !== "knowledge");
+  auditRefresh.classList.toggle("hidden", next !== "audit");
+  for (const name of ["knowledge", "memory", "reminders", "audit", "settings"]) {
+    document.getElementById(`tab-${name}`)?.classList.toggle("hidden", name !== next);
+  }
+  if (next === "knowledge") utilityPanels.loadKbRoots();
+  else if (next === "memory") switchMemorySubTab(memSubTab, true);
+  else if (next === "reminders") loadReminders();
+  else if (next === "audit") utilityPanels.loadAudit();
+  else if (next === "settings") { settingsCtrl.loadWorld(); settingsCtrl.loadAssistantSettings(); }
 }
 
 function renderFormattedText(target, rawText) {
@@ -1037,8 +1090,8 @@ async function sendChat(message) {
         if (activeConfirmId) showConfirm(null);
       }
     });
-    if (openDrawerTab === "memory") loadMemories();
-    if (openDrawerTab === "reminders") loadReminders();
+    if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
+    if (hubOpen && openDrawerTab === "reminders") loadReminders();
   } catch (err) {
     assistant.wrap.className = "bubble error";
     assistant.body.textContent = `Request failed: ${err.message}`;
@@ -1244,7 +1297,7 @@ async function stopVoiceStream() {
             vibe: data.vibe || "",
           });
         }
-        if (openDrawerTab === "memory") loadMemories();
+        if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
       }
     });
   } catch (err) {
@@ -1263,9 +1316,26 @@ confirmApprove.addEventListener("click", () => resolveConfirm(true));
 confirmDeny.addEventListener("click", () => resolveConfirm(false));
 cleanViewBtn.addEventListener("click", () => setCleanView(true));
 restoreUiBtn.addEventListener("click", () => setCleanView(false));
-drawerClose.addEventListener("click", closeDrawer);
-document.getElementById("health-pill")?.addEventListener("click", () => switchDrawerTab("monitor", true));
-document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab, true)));
+hubClose?.addEventListener("click", closeDrawer);
+hubOpenBtn?.addEventListener("click", toggleHubModal);
+hubModalBackdrop?.addEventListener("click", (ev) => { if (ev.target === hubModalBackdrop) closeDrawer(); });
+healthPill?.addEventListener("click", () => toggleMonitorCard());
+monitorClose?.addEventListener("click", () => toggleMonitorCard(false));
+document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab)));
+document.querySelectorAll("[data-mem-sub]").forEach((b) => b.addEventListener("click", () => switchMemorySubTab(b.dataset.memSub, true)));
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    toggleHubModal();
+    return;
+  }
+  if (ev.key === "Escape" && hubOpen) {
+    const entOpen = !document.getElementById("entities-modal-backdrop")?.classList.contains("hidden");
+    const appsOpen = !document.getElementById("apps-modal-backdrop")?.classList.contains("hidden");
+    const pinOpen = !document.getElementById("pin-hint")?.classList.contains("hidden");
+    if (!entOpen && !appsOpen && !pinOpen) closeDrawer();
+  }
+});
 settingsCtrl.bind();
 document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x.dataset.think === thinkMode));
 document.querySelectorAll("[data-think]").forEach((b) => b.addEventListener("click", () => {
@@ -1312,7 +1382,7 @@ newChatBtn.addEventListener("click", async () => {
     if (res.ok) {
       showWelcome();
       AriaPresence.triggerGreeting();
-      setTimeout(() => { if (openDrawerTab === "learned") loadLearning(); }, 1800);
+      setTimeout(() => { if (hubOpen && openDrawerTab === "memory" && memSubTab === "learned") loadLearning(); }, 1800);
     }
   } catch (_e) {}
 });
