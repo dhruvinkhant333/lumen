@@ -1,5 +1,6 @@
 import { AriaPresence } from "/static/presence.js";
 import { createSettingsController } from "/static/settings.js";
+import { createUtilityPanels } from "/static/utility_panels.js";
 
 const TOKEN = document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const STATE_LABELS = {
@@ -49,6 +50,8 @@ const reflectBtn = document.getElementById("reflect-btn");
 const reflectStatus = document.getElementById("reflect-status");
 const learnedList = document.getElementById("learned-list");
 const remRefresh = document.getElementById("rem-refresh");
+const kbRefresh = document.getElementById("kb-refresh");
+const auditRefresh = document.getElementById("audit-refresh");
 const reminderList = document.getElementById("reminder-list");
 
 const confirmCard = document.getElementById("confirm-card");
@@ -118,6 +121,7 @@ const settingsCtrl = createSettingsController({
   },
 });
 AriaPresence.onInteract((anchorId) => settingsCtrl.interactAnchor(anchorId));
+const utilityPanels = createUtilityPanels({ runConfirmedAction });
 
 function applyTheme(theme) {
   const clean = theme === "warm" ? "warm" : "midnight";
@@ -162,6 +166,8 @@ const DRAWER_TITLES = {
   memory: "Saved Memories",
   learned: "Learned & Episodes",
   reminders: "Reminders",
+  knowledge: "Knowledge & Folders",
+  audit: "Audit Log",
   settings: "Settings",
 };
 
@@ -175,12 +181,16 @@ function switchDrawerTab(tab, allowToggle = false) {
   memRefresh.classList.toggle("hidden", tab !== "memory");
   reflectBtn.classList.toggle("hidden", tab !== "learned");
   remRefresh.classList.toggle("hidden", tab !== "reminders");
-  for (const name of ["memory", "learned", "reminders", "settings"]) {
+  kbRefresh.classList.toggle("hidden", tab !== "knowledge");
+  auditRefresh.classList.toggle("hidden", tab !== "audit");
+  for (const name of ["memory", "learned", "reminders", "knowledge", "audit", "settings"]) {
     document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tab);
   }
   if (tab === "memory") loadMemories();
   else if (tab === "learned") loadLearning();
   else if (tab === "reminders") loadReminders();
+  else if (tab === "knowledge") utilityPanels.loadKbRoots();
+  else if (tab === "audit") utilityPanels.loadAudit();
   else if (tab === "settings") { settingsCtrl.loadWorld(); settingsCtrl.loadAssistantSettings(); }
 }
 
@@ -626,6 +636,7 @@ async function loadMemories() {
     }
     for (const [cat, items] of groups.entries()) {
       const sec = document.createElement("div");
+      sec.dataset.memCat = cat;
       const label = document.createElement("div");
       label.className = "group-label";
       label.textContent = cat;
@@ -654,6 +665,7 @@ async function loadMemories() {
       }
       memoryList.appendChild(sec);
     }
+    utilityPanels.applyMemoryFilter();
   } catch (_e) {}
 }
 

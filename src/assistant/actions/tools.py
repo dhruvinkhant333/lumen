@@ -362,12 +362,18 @@ def register_default_tools(
         return f"Saved note '{rel}' ({len(raw)} bytes)."
 
     def preview_index(a: dict[str, Any]) -> str:
-        target = _kb_target(a)
         dest = _rel(config.knowledge_db_path, registry.allowed_root)
+        if not str(a.get("path") or "").strip():
+            return f"Index {len(config.knowledge_roots)} approved knowledge root(s) into '{dest}'."
+        target = _kb_target(a)
         return f"Index knowledge folder '{_rel(target, registry.allowed_root)}' into '{dest}'."
 
     def index_kb(a: dict[str, Any]) -> str:
-        stats = get_kb().index_path(_kb_target(a))
+        kb = get_kb()
+        if not str(a.get("path") or "").strip():
+            stats = kb.index_all_roots()
+        else:
+            stats = kb.index_path(_kb_target(a))
         return f"Indexed: {stats['indexed']}, skipped: {stats['skipped']}, removed: {stats['removed']}, entries: {stats['entries']}."
 
     def search_kb(a: dict[str, Any]) -> str:
