@@ -21,12 +21,12 @@ _LEAD_SILENCE_MS = 300
 _DEFAULT_MAX_PAUSE_MS = 110
 _VOICE_CACHE: dict[str, Any] = {}
 _MARKDOWN_CHARS_RE = re.compile(r"[*`#]+")
-_PUNCT_CLUSTER_RE = re.compile(r"([.?!,।])\1+")
+_PUNCT_CLUSTER_RE = re.compile(r"([.?!,])\1+")
 _WHITESPACE_RE = re.compile(r"\s+")
 _WORD_SPAN_RE = re.compile(r"\S+")
 _NON_WORD_RE = re.compile(r"\W+", re.UNICODE)
 _SOFT_PUNCT_RE = re.compile(r"[,;:]")
-_HARD_PUNCT_RE = re.compile(r"[.?!।]")
+_HARD_PUNCT_RE = re.compile(r"[.?!]")
 
 
 def pcm_duration_ms(pcm_bytes: bytes, sample_rate: int, channels: int = 1, sampwidth: int = 2) -> int:
@@ -72,12 +72,7 @@ def build_proportional_cues(display_text: str, duration_ms: int) -> list[dict[st
 def _is_cue_match(target_norm: str, boundary_norm: str) -> bool:
     if not target_norm or not boundary_norm:
         return False
-    if target_norm == boundary_norm:
-        return True
-    # Handle subtle Hinglish TTS hint elongations (e.g. "kya" vs "kyaa", "kyun" vs "kyoon").
-    if target_norm.startswith(boundary_norm[:2]) and abs(len(target_norm) - len(boundary_norm)) <= 2:
-        return boundary_norm.startswith(target_norm[:2])
-    return False
+    return target_norm == boundary_norm
 
 
 def map_word_boundaries_to_cues(
@@ -210,16 +205,12 @@ def select_voice_path(
     preferred_voice: str | None = None,
     fallback_voice: str | None = None,
 ) -> Path:
-    """Pick the Piper ONNX model; single_voice keeps one consistent voice across languages."""
+    """Pick the Piper ONNX model (English-only default; single_voice keeps preferred model)."""
     base = Path(models_dir)
     if single_voice:
-        raw_order = (preferred_voice or hi_voice, FALLBACK_HI_VOICE, fallback_voice or en_voice)
+        raw_order = (preferred_voice or en_voice, fallback_voice or en_voice, hi_voice, FALLBACK_HI_VOICE)
     else:
-        raw_order = (
-            (hi_voice, FALLBACK_HI_VOICE, en_voice)
-            if contains_devanagari(text)
-            else (en_voice, hi_voice, FALLBACK_HI_VOICE)
-        )
+        raw_order = (en_voice, hi_voice, FALLBACK_HI_VOICE)
     for name in dict.fromkeys(raw_order):
         candidate = base / name
         if candidate.exists():

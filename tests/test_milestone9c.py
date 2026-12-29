@@ -248,11 +248,11 @@ class TestMilestone9C(unittest.TestCase):
         self.assertEqual(world_events[0]["life"]["place_id"], "beach")
         self.assertEqual(self.srv.bridge.life.snapshot()["place_id"], "beach")
 
-        # Also check Hinglish switching to custom discovered place
+        # Also check switching to custom discovered place
         rooftop = self.root / "data" / "scenes" / "rooftop"
         rooftop.mkdir(parents=True)
         (rooftop / "bg.jpg").write_bytes(b"\xff\xd8\xffroof")
-        st2, _h2, raw2 = self._req("POST", "/api/chat", {"message": "rooftop pe chalo"}, token=self.token)
+        st2, _h2, raw2 = self._req("POST", "/api/chat", {"message": "go to the rooftop"}, token=self.token)
         self.assertEqual(st2, 200)
         self.assertIn("event: world", raw2.decode("utf-8"))
         self.assertEqual(self.srv.bridge.life.snapshot()["place_id"], "rooftop")

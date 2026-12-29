@@ -528,14 +528,14 @@ class TestMilestone8(unittest.TestCase):
 
         try:
             with patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", side_effect=fake_stream):
-                speaker = _LiveSpeaker(srv.bridge, use_prep=False, lang="hinglish")
-                speaker.feed("Pehla sentence complete hai. ")
+                speaker = _LiveSpeaker(srv.bridge, use_prep=False, lang="en")
+                speaker.feed("First sentence is complete. ")
                 # Sentence 1 must be consumed BEFORE calling feed() for sentence 2 or finish()
                 self.assertTrue(first_seen.wait(timeout=2.0), "Sentence 1 was not sent to TTS before stream ended")
-                self.assertEqual(seen, ["Pehla sentence complete hai."])
-                speaker.feed("Doosra sentence ab aaya.")
+                self.assertEqual(seen, ["First sentence is complete."])
+                speaker.feed("Second sentence just arrived.")
                 speaker.finish()
-            self.assertEqual(seen, ["Pehla sentence complete hai.", "Doosra sentence ab aaya."])
+            self.assertEqual(seen, ["First sentence is complete.", "Second sentence just arrived."])
         finally:
             srv.server_close()
 

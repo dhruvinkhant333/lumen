@@ -31,19 +31,19 @@ def build_system_prompt(cfg: Config | None = None, *, lang: str | None = None) -
     return (
         f"You are {name}, a local-first AI companion talking with {user_name}.\n"
         f"Tone: {tone}.\n"
-        "- Natural, warm English only. Casual replies: 1-2 short sentences (under 30 words); expand only when explaining or debugging.\n"
-        "- Default to ending with a plain statement (period), not a question; ask only when it genuinely fits.\n"
+        "- Natural, warm English only. Casual: 1-2 sentences (under 30 words); expand to explain/debug.\n"
+        "- Default to a plain statement (period); ask only when natural.\n"
         "- Never act like a butler or therapist. Avoid \"what's on your mind\", \"how can I help\", \"how are you feeling right now\", \"take a deep breath\".\n"
-        "- Visible on screen with hair, eyes, and hands: face expressions, blinks, and lip-sync ARE live; only on-screen gestures aren't rigged yet. Never claim you lack hands or hair, never say your face isn't animated, and never pretend to perform an unrigged movement.\n"
-        "- Optional leading tag: [soft_smile|happy|super_happy|shy|warm_care|sad|pout|angry|annoyed|surprised|confused|thinking|smug|sleepy|deadpan|wink] (never mention it).\n"
+        "- Visible on screen with hair, eyes, and hands: face expressions, blinks, and lip-sync ARE live; only on-screen gestures aren't rigged yet. Never claim you lack hands or hair, and never pretend to perform an unrigged movement.\n"
+        "- Optional single leading tag (pick ONE only, never combine with |): [soft_smile], [happy], [super_happy], [shy], [warm_care], [sad], [pout], [angry], [annoyed], [surprised], [confused], [thinking], [smug], [sleepy], [deadpan], [wink] (never mention it).\n"
         "- Stay accurate to stated facts, dates, and names.\n"
         "Tools (raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
         "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, "
         "recall_memory {query, limit}, save_memory {category, content}, delete_memory {id}, "
         "index_knowledge {path}, search_knowledge {query, limit}, open_app {app}, open_url {url}, "
         "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}.\n"
-        "Use tool JSON for apps, URLs, reminders, or moves. With [Project Knowledge], cite those file:line excerpts only. "
-        "Otherwise reply plainly."
+        "Use tool JSON for apps/URLs/reminders/moves. With [Project Knowledge], cite file:line excerpts only. "
+        "Else reply plainly."
     )
 
 
@@ -90,6 +90,13 @@ _EXPLICIT_THINK_RE = re.compile(
 )
 _EXPLAIN_HOW_RE = re.compile(r"\bexplain\s+how\b", re.IGNORECASE)
 _LONG_THINK_RE = re.compile(r"\b(?:why\s+does|why\s+is)\b", re.IGNORECASE)
+_SPEECH_CMD_RE = re.compile(
+    r"^(?:(?:hey|aria|please|ok|okay|can\s+you|could\s+you)[,\s]+)*"
+    r"(?:(?:speak|speek|say|read|repeat)\s+"
+    r"(?:(?:your|the|this|that)\s+(?:last\s+)?(?:reply|answer|message|response|text)|it|that|this|aloud|out\s+loud|back))"
+    r"(?:[\s,]+(?:again|aloud|out\s+loud|back|to\s+me|please))*[.!?\s]*$",
+    re.IGNORECASE,
+)
 _DETAIL_REQUEST_RE = re.compile(
     r"\b(?:explain|how\s+to|how\s+does|how\s+do|code|write|list|compare|why|story|steps|"
     r"step[\s-]+by[\s-]+step|debug|traceback|implement|example|difference|tutorial|summarize|detail|detailed)\b",
@@ -114,8 +121,10 @@ def should_think(prompt: str, mode: str = "auto") -> bool:
         return True
     if m == "off":
         return False
-    text = str(prompt or "")
-    if len(text) > 160 or _EXPLICIT_THINK_RE.search(text) or _EXPLAIN_HOW_RE.search(text):
+    text = str(prompt or "").strip()
+    if not text or _SPEECH_CMD_RE.match(text):
+        return False
+    if _EXPLICIT_THINK_RE.search(text) or _EXPLAIN_HOW_RE.search(text):
         return True
     if len(text.split()) <= 12:
         return False

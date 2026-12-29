@@ -16,7 +16,7 @@ import wave
 RECORD_CMD = "pw-record"
 PLAY_CMD = "pw-play"
 CAT_CMD = "pw-cat"
-_SENT_SPLIT_RE = re.compile(r"(?<=[.?!।])\s+")
+_SENT_SPLIT_RE = re.compile(r"(?<=[.?!])\s+")
 LIVE_PROMPT = "[MIC LIVE — speak now, press Enter to stop]"
 OFF_PROMPT = "[MIC OFF]"
 

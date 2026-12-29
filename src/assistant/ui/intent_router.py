@@ -9,29 +9,22 @@ from typing import Any
 from assistant.ui import future_world_intents as _fw
 
 _NEGATE_SPEECH_RE = re.compile(
-    r"(?:\bdon'?t\s+speak\b|\bdo\s+not\s+speak\b|\bbolna\s+mat\b|\bmat\s+bol(?:o|na)?\b|\bsilently\b|\bchup\s+chap\b)",
+    r"(?:\bdon'?t\s+speak\b|\bdo\s+not\s+speak\b|\bsilently\b)",
     re.IGNORECASE,
 )
 _TYPED_VOICE_ON_RE = re.compile(
-    r"(?:\btum\s+bol(?:o|ti\s+raho)?\s+(?:main|me|mein)\s+(?:type|taip|likh)\b|"
-    r"तुम\s+बोलो\s+मैं\s+(?:टाइप|लिख)|"
-    r"\b(?:keep\s+)?(?:speaking|talking)\s+while\s+i\s+type\b|"
+    r"(?:\b(?:keep\s+)?(?:speaking|talking)\s+while\s+i\s+type\b|"
     r"\byou\s+(?:speak|talk)\s*,?\s*i(?:'?ll|\s+will)?\s+type\b|"
     r"\bspeak\s+(?:all\s+)?your\s+replies\b|"
     r"\balways\s+speak(?:\s+back)?\b|"
-    r"\bbol\s*(?:ke|kar)\s+hi\s+(?:jawab|bata(?:o|na)|sunao)\b|"
     r"\bvoice\s+mode\s+on\b)",
     re.IGNORECASE,
 )
 _TYPED_VOICE_OFF_RE = re.compile(
-    r"(?:\b(?:ab\s+)?sirf\s+(?:text|likh)\s*(?:karo|kar|ke\s+(?:batao|batana|jawab))?\b|"
-    r"(?:अब\s+)?सिर्फ\s*(?:टेक्स्ट|लिख)|"
-    r"\blikh\s*(?:ke|kar)\s+hi\s+(?:bata(?:o|na)|jawab)\b|"
-    r"\bstop\s+speaking(?:\s+replies)?\b|"
+    r"(?:\bstop\s+speaking(?:\s+replies)?\b|"
     r"\bsilent\s+mode\b|"
     r"\btext[\s-]+only(?:\s+mode)?\b|"
     r"\bvoice\s+mode\s+off\b|"
-    r"\bab\s+mat\s+bol(?:o|na)?\b|"
     r"\bdon'?t\s+speak\s+anymore\b)",
     re.IGNORECASE,
 )
@@ -77,11 +70,26 @@ INTENT_SCHEMA: dict[str, Any] = {
 }
 
 _SPEECH_CUE_ROOTS = (
-    "speak", "speek", "say", "voice", "aloud", "loud", "read", "audio",
-    "bol", "suna", "aawaz", "awaz", "repeat", "agian", "agin",
-    "dobara", "silent", "quiet", "mute",
+    "speak", "speaks", "speaking", "spoken", "speek",
+    "say", "says", "saying",
+    "voice", "voiced", "voices",
+    "aloud", "loud", "loudly",
+    "read", "reads", "reading",
+    "audio",
+    "repeat", "repeats", "repeating",
+    "agian", "agin",
+    "silent", "silently", "quiet", "quietly", "mute", "muted",
 )
 _CUE_ROOTS = (*_SPEECH_CUE_ROOTS, *_fw.WORLD_CUE_ROOTS)
+
+
+def _compile_word_re(words: tuple[str, ...] | set[str]) -> re.Pattern[str]:
+    parts = [re.escape(w).replace(r"\ ", r"\s+") for w in sorted(words, key=len, reverse=True) if w]
+    return re.compile(r"\b(?:" + "|".join(parts) + r")\b", re.IGNORECASE)
+
+
+_SPEECH_CUE_RE = _compile_word_re(_SPEECH_CUE_ROOTS)
+_ALL_CUE_RE = _compile_word_re(_CUE_ROOTS)
 
 _SPEECH_ROUTER_PROMPT = (
     "Output ONLY tiny sparse JSON (omit empty keys, {} if normal chat):\n"
@@ -126,14 +134,15 @@ def _collect_ids_and_labels(places: list[Any], anchors: list[Any]) -> tuple[set[
 
 def _needs_llm_routing(text: str, places: list[Any], anchors: list[Any], *, worlds_3d: bool = True) -> bool:
     """Fast 0 ms cue gate: skip Ollama completely when no command cue appears."""
-    low = str(text or "").lower()
-    roots = _CUE_ROOTS if worlds_3d else _SPEECH_CUE_ROOTS
-    if any(root in low for root in roots):
+    raw = str(text or "")
+    cue_re = _ALL_CUE_RE if worlds_3d else _SPEECH_CUE_RE
+    if cue_re.search(raw):
         return True
     if not worlds_3d:
         return False
     pids, aids, labels = _collect_ids_and_labels(places, anchors)
-    return any(tok and tok in low for tok in (pids | aids | labels))
+    toks = pids | aids | labels
+    return bool(toks and _compile_word_re(toks).search(raw))
 
 
 def _empty_intent(clean_prompt: str, is_voice_turn: bool, *, router_used: bool = False) -> dict[str, Any]:
@@ -163,11 +172,136 @@ def _norm_intent(raw: dict[str, Any], user_text: str, place_ids: set[str], ancho
 
 _FAST_REPEAT_RE = re.compile(
     r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|can\s+you\s+|could\s+you\s+)*"
-    r"(?:repeat(?:\s+(?:that|it|your\s+last(?:\s+(?:reply|message|line))?))?(?:\s+please|\s+again)?|"
-    r"say\s+(?:that|it)\s+again|speak\s+(?:it|that)?\s*(?:again|agian|agin)|"
-    r"read\s+(?:it|that)\s+again|what\s+did\s+you(?:\s+just)?\s+say)[.!?\s]*$",
+    r"(?:repeat(?:\s+(?:that|it|your\s+last(?:\s+(?:reply|message|line))?))?(?:\s+(?:please|again|one\s+more\s+time))?|"
+    r"(?:say|speak)\s+(?:it|that)(?:\s+(?:again|agian|agin|out\s+loud|aloud|one\s+more\s+time))?|"
+    r"speak(?:\s+(?:again|agian|agin|one\s+more\s+time))|"
+    r"read\s+(?:it|that)(?:\s+(?:again|agian|agin|out\s+loud|aloud|one\s+more\s+time))?|"
+    r"what\s+did\s+you(?:\s+just)?\s+say|"
+    r"one\s+more\s+time|"
+    r"again|agian|agin)(?:\s+please)?[.!?\s]*$",
     re.IGNORECASE,
 )
+
+_SAY_EXACT_PREFIX_COLON_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|can\s+you\s+|could\s+you\s+)*"
+    r"(?:read|speak|speek|say)(?:\s+(?:this|that|the\s+following)(?:\s+(?:text|message|line|paragraph|quote|passage|note))?)?"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me|with\s+(?:your\s+)?voice))?"
+    r"\s*[:\n]+\s*(.+?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_SAY_EXACT_PREFIX_QUOTED_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|can\s+you\s+|could\s+you\s+)*"
+    r"(?:read|speak|speek|say)(?:\s+(?:this|that|only|just|the\s+(?:phrase|line|quote|words?)))?"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me))?"
+    r"\s+(?:\"([^\"]+)\"|'([^']+)'|\u201c([^\u201d]+)\u201d|\u2018([^\u2019]+)\u2019)"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me|with\s+(?:your\s+)?voice|please|only))?[.!?\s]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_SAY_EXACT_SUFFIX_QUOTED_RE = re.compile(
+    r"^(?:\"([^\"]+)\"|'([^']+)'|\u201c([^\u201d]+)\u201d|\u2018([^\u2019]+)\u2019)"
+    r"(?:[\s,;:\-\u2013\u2014]+)"
+    r"(?:please\s+|now\s+|can\s+you\s+|could\s+you\s+|aria[, ]+)*"
+    r"(?:speak|speek|read|say)\s+(?:that|this|it)"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me|with\s+(?:your\s+)?voice))?"
+    r"(?:\s+(?:please|for\s+me|now))?[.!?\s]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_SUFFIX_CMD_TAIL_RE = re.compile(
+    r"(?:speak|speek|read|say)\s+(?:that|this|it)"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me|with\s+(?:your\s+)?voice))?"
+    r"(?:\s+(?:please|for\s+me|now))?[.!\s]*$",
+    re.IGNORECASE,
+)
+_SAY_EXACT_SUFFIX_PASTE_RE = re.compile(
+    r"^(.+?)(?:(\n+)|(\s*[\u2014\u2013\-:;,]+\s*)|((?<=[.!])\s+)|\s+)"
+    r"(?:please\s+|now\s+|can\s+you\s+|could\s+you\s+|aria[, ]+)*"
+    r"(?:(speak|speek|read)\s+(?:that|this|it)|(say)\s+(?:that|this|it))"
+    r"(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me|with\s+(?:your\s+)?voice))?"
+    r"(?:\s+(?:please|for\s+me|now))?[.!\s]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_SUFFIX_BLOCK_LAST_WORDS = frozenset({
+    "and", "then", "but", "so", "or", "to", "i", "you", "we", "they", "he", "she", "it",
+    "me", "us", "let", "let's", "not", "never", "no", "don't", "dont", "didn't", "didnt",
+    "won't", "wont", "can't", "cant", "wouldn't", "couldn't", "shouldn't", "do", "does",
+    "did", "will", "would", "could", "should", "can", "might", "may", "must", "if",
+    "when", "while", "before", "after", "how", "why", "what", "who", "where", "which",
+    "please", "also", "just",
+})
+_PROMPT_START_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+|can\s+you\s+|could\s+you\s+)*"
+    r"(?:tell\s+me|explain|describe|summarize|answer|list|compare|help\s+me|give\s+me|write|show\s+me|"
+    r"what(?:'s|\s+is|\s+are|\s+was|\s+were|\s+do|\s+does|\s+did)?|why|how|who|when|where|which)\b",
+    re.IGNORECASE,
+)
+_SPEECH_REPLY_MOD_RE = re.compile(
+    r"(?:"
+    r"(?:(?:and|then|please)\s+)?(?:speak|speek|read|say)\s+(?:it|that|this)(?:\s+(?:out\s+loud|aloud|back(?:\s+to\s+me)?|to\s+me))?"
+    r"|\banswer\s+(?:it\s+)?(?:out\s+loud|aloud|by\s+speaking|(?:with|using)\s+(?:your\s+)?voice|in\s+(?:your\s+)?voice)"
+    r"|\b(?:speak|answer|reply|respond)\s+your\s+(?:answer|reply|response)(?:\s+(?:out\s+loud|aloud))?"
+    r"|\bby\s+speaking(?:\s+(?:out\s+loud|aloud))?"
+    r"|\bout\s+loud"
+    r"|\baloud"
+    r"|\bin\s+(?:your\s+)?voice"
+    r")\b",
+    re.IGNORECASE,
+)
+_WITH_VOICE_MOD_RE = re.compile(r"\b(?:with|using)\s+(?:your\s+)?voice\b", re.IGNORECASE)
+
+
+def _extract_say_exact(text: str) -> str:
+    """Extract literal readback text from quoted/pasted say_exact commands without LLM echoing."""
+    m = _SAY_EXACT_PREFIX_COLON_RE.match(text)
+    if m is not None:
+        return _strip_outer_quotes(m.group(1))
+    m = _SAY_EXACT_PREFIX_QUOTED_RE.match(text)
+    if m is not None:
+        return next((g for g in m.groups() if g is not None), "").strip()
+    m = _SAY_EXACT_SUFFIX_QUOTED_RE.match(text)
+    if m is not None:
+        return next((g for g in m.groups() if g is not None), "").strip()
+    if not _SUFFIX_CMD_TAIL_RE.search(text[-96:]):
+        return ""
+    m = _SAY_EXACT_SUFFIX_PASTE_RE.match(text)
+    if m is None:
+        return ""
+    span, sep_nl, sep_punct, sep_sent, verb_sr, _verb_say = m.groups()
+    span = span.strip()
+    if not span:
+        return ""
+    if not (sep_nl or sep_punct or sep_sent or verb_sr):
+        return ""
+    last_tok = span.split()[-1].lower().strip(",:;.!?\"'")
+    if last_tok in _SUFFIX_BLOCK_LAST_WORDS:
+        return ""
+    if not sep_nl and (span.endswith("?") or _PROMPT_START_RE.match(span)):
+        return ""
+    return _strip_outer_quotes(span)
+
+
+def _clean_stripped_prompt(text: str) -> str:
+    s = re.sub(r"\s+", " ", str(text or "")).strip()
+    s = re.sub(r"\s+([,.!?;:])", r"\1", s)
+    s = re.sub(r",\s*,+", ",", s)
+    s = re.sub(r"^(?:[,:;.\-\u2013\u2014]+\s*)+", "", s)
+    s = re.sub(r"(?:[,:;\-\u2013\u2014]+|\s+(?:and|then))+\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+([?.!])", r"\1", s)
+    s = re.sub(r"^(?:and|then)\s+", "", s, flags=re.IGNORECASE)
+    return s.strip()
+
+
+def _match_speech_reply_fast_path(text: str, *, worlds_3d: bool) -> str | None:
+    """Match speech-reply modifiers and return cleaned prompt (or original text if modifier-only)."""
+    matched = bool(_SPEECH_REPLY_MOD_RE.search(text))
+    # Archived 11B worlds_3d=True router tests assert the LLM router path for "with voice".
+    matched_with_voice = (not worlds_3d) and bool(_WITH_VOICE_MOD_RE.search(text))
+    if not (matched or matched_with_voice):
+        return None
+    stripped = _SPEECH_REPLY_MOD_RE.sub(" ", text)
+    if not worlds_3d:
+        stripped = _WITH_VOICE_MOD_RE.sub(" ", stripped)
+    cleaned = _clean_stripped_prompt(stripped)
+    return cleaned if cleaned else text
 
 
 def _fast_path_intent(text: str, is_voice_turn: bool, *, worlds_3d: bool = True) -> dict[str, Any] | None:
@@ -178,8 +312,19 @@ def _fast_path_intent(text: str, is_voice_turn: bool, *, worlds_3d: bool = True)
         wh = _fw.match_world_fast_path(text, is_voice_turn)
         if wh is not None:
             return wh
-    if _NEGATE_SPEECH_RE.search(text) and (not worlds_3d or not _fw.FAST_CAM_OR_PLACE_WORD_RE.search(text)):
-        return {"speak_mode": "none", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": text, "router_used": False}
+    negated = bool(_NEGATE_SPEECH_RE.search(text))
+    world_hit = worlds_3d and bool(_fw.FAST_CAM_OR_PLACE_WORD_RE.search(text))
+    if negated:
+        if not world_hit:
+            return {"speak_mode": "none", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": text, "router_used": False}
+        return None
+    if not world_hit:
+        say_text = _extract_say_exact(text)
+        if say_text:
+            return {"speak_mode": "say_exact", "say_text": say_text, "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": "", "router_used": False}
+        speak_prompt = _match_speech_reply_fast_path(text, worlds_3d=worlds_3d)
+        if speak_prompt is not None:
+            return {"speak_mode": "speak_reply", "say_text": "", "camera": "keep", "move_place": "", "move_anchor": "", "clean_prompt": speak_prompt, "router_used": False}
     return None
 
 
@@ -190,11 +335,13 @@ def route_turn_intent(
 ) -> dict[str, Any]:
     """Classify turn intent via 0 ms cue gate + <1ms fast-path + sparse think=False JSON (1-10 tokens)."""
     text = _strip_outer_quotes(user_text)
-    if not text or not _needs_llm_routing(text, places, anchors, worlds_3d=worlds_3d):
+    if not text:
         return _empty_intent(text, is_voice_turn, router_used=False)
     fast = _fast_path_intent(text, is_voice_turn, worlds_3d=worlds_3d)
     if fast is not None:
         return fast
+    if not _needs_llm_routing(text, places, anchors, worlds_3d=worlds_3d):
+        return _empty_intent(text, is_voice_turn, router_used=False)
     place_ids, anchor_ids, _labels = _collect_ids_and_labels(places, anchors) if worlds_3d else (set(), set(), set())
     if worlds_3d:
         ctx_note = f"places:{','.join(sorted(place_ids)) or 'home'} anchors:{','.join(sorted(anchor_ids)) or 'desk'}"

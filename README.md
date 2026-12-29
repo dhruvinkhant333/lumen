@@ -11,7 +11,7 @@ A compact, local-first, offline-capable personal AI companion.
 - **Included / planned:**
   - Offline-first local operation.
   - Standard desktop window UI.
-  - English and Hindi voice support (planned for a later milestone).
+  - English voice support (local Whisper `small.en` STT + Kokoro `af_heart` TTS, with Piper/Edge English fallback).
 - **Explicitly excluded from v1:**
   - Wayland overlay.
   - Gujarati speech.

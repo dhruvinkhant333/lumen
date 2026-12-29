@@ -6,9 +6,9 @@ import re
 from typing import Any
 
 WORLD_CUE_ROOTS: tuple[str, ...] = (
-    "close", "zoom", "paas", "pass", "samne", "idhar", "back", "wapas", "waps",
-    "door", "spot", "bed", "desk", "window", "chair", "kursi", "cher", "table",
-    "baith", "petho", "khidki", "lounge", "move", "go to", "jao", "aao", "chalo",
+    "close", "zoom", "back",
+    "door", "spot", "bed", "desk", "window", "chair", "table",
+    "lounge", "move", "go to",
 )
 
 FAST_CAM_OR_PLACE_WORD_RE = re.compile(
@@ -27,12 +27,12 @@ FAST_ROOM_RE = re.compile(
 )
 
 PURE_CAM_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:go\s+back|come\s+closer?|wapas\s+ja(?:o|iye)?|paas\s+aa(?:o|iye)?|pass\s+aa(?:o|iye)?)[.!?\s]*$",
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:go\s+back|come\s+closer?)[.!?\s]*$",
     re.IGNORECASE,
 )
 
-CHAIR_DESK_RE = re.compile(r"\b(?:chair|kursi|cher|study\s+desk|study\s+table|\bdesk\b)\b", re.IGNORECASE)
-BED_LOUNGE_RE = re.compile(r"\b(?:bed|lounge|so\s*jao|sojao|couch|sofa)\b", re.IGNORECASE)
+CHAIR_DESK_RE = re.compile(r"\b(?:chair|study\s+desk|study\s+table|\bdesk\b)\b", re.IGNORECASE)
+BED_LOUNGE_RE = re.compile(r"\b(?:bed|lounge|couch|sofa)\b", re.IGNORECASE)
 
 WORLD_ROUTER_PROMPT = (
     "Output ONLY tiny sparse JSON (omit empty keys, {} if normal chat):\n"

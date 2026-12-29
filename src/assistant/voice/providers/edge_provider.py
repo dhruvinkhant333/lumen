@@ -49,14 +49,6 @@ def prosody_for_expression(expression: str | None = None, fallback_rate: str = "
         return PROSODY_MAP[key]
     return (str(fallback_rate or "+4%").strip() or "+4%", "+0Hz")
 
-_HINGLISH_TTS_HINTS: dict[str, str] = {
-    "kya": "kyaa",
-    "kyu": "kyoo",
-    "kyun": "kyoon",
-    "kyunki": "kyoonki",
-}
-_HINT_RE = re.compile(r"\b(" + "|".join(_HINGLISH_TTS_HINTS) + r")\b", re.IGNORECASE)
-
 _EDGE_LOCK = threading.Lock()
 _EDGE_LOOP: asyncio.AbstractEventLoop | None = None
 _EDGE_THREAD: threading.Thread | None = None
@@ -126,12 +118,12 @@ def _build_communicate(
     return edge_tts_mod.Communicate(text, **kwargs)
 
 
-_EDGE_SENT_RE = re.compile(r".*?(?:[.?!।](?:\s+|$)|$)", re.DOTALL)
+_EDGE_SENT_RE = re.compile(r".*?(?:[.?!](?:\s+|$)|$)", re.DOTALL)
 
 
 def split_edge_chunks(text: str, single_limit: int = 350, chunk_limit: int = 300) -> list[str]:
     """Return 1 chunk for replies <= single_limit chars, else sentence-aligned ~chunk_limit chunks."""
-    clean = apply_hinglish_hints(strip_markdown(text))
+    clean = strip_markdown(text)
     if not clean:
         return []
     if len(clean) <= single_limit:
@@ -348,20 +340,6 @@ def close_edge_loop() -> None:
             pass
 
 
-def apply_hinglish_hints(text: str) -> str:
-    """Apply subtle Hinglish pronunciation tweaks for spoken TTS only."""
-    def _repl(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        mapped = _HINGLISH_TTS_HINTS[raw.lower()]
-        if raw.isupper():
-            return mapped.upper()
-        if raw[0].isupper():
-            return mapped.capitalize()
-        return mapped
-
-    return _HINT_RE.sub(_repl, text)
-
-
 def _fetch_mp3(text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S, pitch: str = "+0Hz") -> bytes:
     try:
         import edge_tts
@@ -424,7 +402,7 @@ def stream_edge_to_pwcat(
 
     Returns first_audio_ms (ms to first audio chunk). Raises TTSError on failure.
     """
-    clean = apply_hinglish_hints(strip_markdown(text))
+    clean = strip_markdown(text)
     if not clean:
         raise TTSError("Nothing to speak.")
     ffmpeg_bin, pwcat_bin = shutil.which("ffmpeg"), shutil.which("pw-cat")
@@ -521,7 +499,7 @@ class EdgeTTSProvider:
     name = "edge"
 
     def synthesize_pcm(self, text: str, cfg: Config, rate: str | None = None, pitch: str = "+0Hz") -> tuple[bytes, int, int, int]:
-        clean = apply_hinglish_hints(strip_markdown(text))
+        clean = strip_markdown(text)
         if not clean:
             raise TTSError("Nothing to speak.")
         use_rate = str(rate or cfg.voice_rate).strip() or cfg.voice_rate

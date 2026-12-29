@@ -223,9 +223,9 @@ class Milestone12ATests(unittest.TestCase):
         from assistant.models.ollama_client import OllamaResult
         from assistant.ui.intent_router import detect_typed_voice_mode
 
-        self.assertTrue(detect_typed_voice_mode("tum bolo me type karta hu"))
+        self.assertTrue(detect_typed_voice_mode("you speak, I'll type"))
         self.assertTrue(detect_typed_voice_mode("Keep speaking while I type"))
-        self.assertFalse(detect_typed_voice_mode("ab sirf text karo"))
+        self.assertFalse(detect_typed_voice_mode("text only mode"))
         self.assertFalse(detect_typed_voice_mode("silent mode"))
         self.assertIsNone(detect_typed_voice_mode("Explain gradient descent"))
 
@@ -234,7 +234,7 @@ class Milestone12ATests(unittest.TestCase):
                 return OllamaResult(ok=True, content="{}")
 
             def chat_stream(self, msgs, think=False, on_token=None, on_thinking=None):
-                reply = "[expr:teasing_smirk] Achha, done — tum type karo, main bolti hoon."
+                reply = "[expr:teasing_smirk] Okay, done — you type, I will speak."
                 if on_token:
                     on_token(reply)
                 return OllamaResult(ok=True, content=reply)
@@ -246,8 +246,8 @@ class Milestone12ATests(unittest.TestCase):
             speak_calls.append(reply)
 
         with patch.object(self.srv.bridge, "_speak_reply_sse", side_effect=_fake_speak):
-            # Enable typed voice mode via Hinglish phrase -> speaks immediately
-            self.srv.bridge.run_chat("tum bolo me type karta hu", "off", lambda _e, _d: None, lang="auto")
+            # Enable typed voice mode via English phrase -> speaks immediately
+            self.srv.bridge.run_chat("you speak, I'll type", "off", lambda _e, _d: None, lang="auto")
             self.assertTrue(self.srv.bridge.typed_voice_mode)
             self.assertEqual(len(speak_calls), 1)
 
@@ -260,8 +260,8 @@ class Milestone12ATests(unittest.TestCase):
             self.assertTrue(self.srv.bridge.typed_voice_mode)
             self.assertEqual(len(speak_calls), 2)
 
-            # Disable via Hinglish phrase -> silent reply
-            self.srv.bridge.run_chat("ab sirf text karo", "off", lambda _e, _d: None, lang="auto")
+            # Disable via English phrase -> silent reply
+            self.srv.bridge.run_chat("text only mode", "off", lambda _e, _d: None, lang="auto")
             self.assertFalse(self.srv.bridge.typed_voice_mode)
             self.assertEqual(len(speak_calls), 2)
 
@@ -369,15 +369,18 @@ class Milestone12ATests(unittest.TestCase):
             self.assertIn("Nice try", sys_txt)
             self.assertIn("banned openers this turn", sys_txt.lower())
 
-    def test_devanagari_triggers_hinglish_roman_and_typed_voice_mode(self) -> None:
+    def test_english_only_lock_and_typed_voice_mode(self) -> None:
         from assistant.models.ollama_client import OllamaResult
         from assistant.ui.intent_router import detect_typed_voice_mode
         from assistant.ui.server import resolve_reply_language
 
         deva_msg = "तुम बोलो मैं टाइप करता हूँ"
         self.assertEqual(resolve_reply_language(deva_msg, "auto"), "en")
-        self.assertTrue(detect_typed_voice_mode(deva_msg))
-        self.assertFalse(detect_typed_voice_mode("अब सिर्फ टेक्स्ट करो"))
+        # Strictly English-only: Devanagari phrases do not toggle typed voice mode.
+        self.assertIsNone(detect_typed_voice_mode(deva_msg))
+        self.assertIsNone(detect_typed_voice_mode("अब सिर्फ टेक्स्ट करो"))
+        self.assertTrue(detect_typed_voice_mode("always speak back"))
+        self.assertFalse(detect_typed_voice_mode("voice mode off"))
 
         captured: dict = {}
 
@@ -394,7 +397,7 @@ class Milestone12ATests(unittest.TestCase):
         self.srv.bridge._client_override = _FakeLLM()
         spoke: list[str] = []
         with patch.object(self.srv.bridge, "_speak_reply_sse", side_effect=lambda r, *_a, **_kw: spoke.append(r)):
-            self.srv.bridge.run_chat(deva_msg, "off", lambda _e, _d: None, lang="auto")
+            self.srv.bridge.run_chat("always speak back", "off", lambda _e, _d: None, lang="auto")
         self.assertTrue(self.srv.bridge.typed_voice_mode)
         self.assertEqual(len(spoke), 1)
         lang_sys = captured["msgs"][-2]["content"]

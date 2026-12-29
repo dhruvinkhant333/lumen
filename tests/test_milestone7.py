@@ -175,18 +175,18 @@ class TestMilestone7(unittest.TestCase):
         finally:
             mem.close()
 
-    def test_detect_memory_candidate_hinglish_and_english(self) -> None:
+    def test_detect_memory_candidate_english(self) -> None:
         positives = (
             ("Remember that I hate morning meetings.", "preferences"),
             ("Remember that my birthday is in May.", "personal"),
-            ("yaad rakhna mera exam Monday ko hai", "study"),
+            ("Remember that my exam is on Monday", "study"),
             ("my exam is next Friday", "study"),
-            ("mera exam 12 tarikh ko hai", "study"),
+            ("my exam is on the 12th", "study"),
             ("I prefer dark themes and concise answers", "preferences"),
-            ("mujhe chai zyada pasand hai", "preferences"),
+            ("I really like black coffee", "preferences"),
             ("my goal is to finish this app", "goals"),
             ("I am working on a local voice assistant", "projects"),
-            ("main python compiler pe kaam kar raha hoon", "projects"),
+            ("I am building a python compiler", "projects"),
         )
         for text, expected_cat in positives:
             with self.subTest(text=text):
@@ -199,10 +199,10 @@ class TestMilestone7(unittest.TestCase):
         negatives = (
             "hi",
             "hello Aria",
-            "namaste",
-            "kya haal hai?",
+            "good morning",
+            "how are you?",
             "What is my exam schedule?",
-            "kya mera exam kal hai?",
+            "is my exam tomorrow?",
             "how does SQLite FTS5 work?",
             "thanks",
         )
@@ -338,17 +338,10 @@ class TestMilestone7(unittest.TestCase):
             self.assertNotIn("http://", text, f"External http:// URL in {f.name}")
             self.assertNotIn("https://", text, f"External https:// URL in {f.name}")
 
-    def test_devanagari_to_roman_cleanup_and_memory_hint(self) -> None:
-        raw = "यादरखना मेरा AI XM next Monday को है."
-        roman = devanagari_to_roman(raw)
-        self.assertFalse(any("\u0900" <= ch <= "\u097f" for ch in roman), roman)
-        self.assertIn("AI exam", roman)
-        self.assertIn("next Monday", roman)
-        self.assertIn("mera", roman.lower())
-        self.assertEqual(devanagari_to_roman("Plain English text."), "Plain English text.")
-        self.assertEqual(devanagari_to_roman("क्या कर रही हो"), "kya kar rahi ho")
-
-        cand = detect_memory_candidate(roman)
+    def test_translit_noop_and_english_memory_hint(self) -> None:
+        raw = "Remember that my AI exam is next Monday."
+        self.assertEqual(devanagari_to_roman(raw), raw)
+        cand = detect_memory_candidate(raw)
         self.assertIsNotNone(cand)
         assert cand is not None
         self.assertEqual(cand[0], "study")

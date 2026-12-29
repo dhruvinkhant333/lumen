@@ -34,13 +34,13 @@ _STARTER_ANCHORS_3D: tuple[dict[str, Any], ...] = (
     {"id": "window", "label": "Window", "pos": [-0.08, 0.0, -1.72], "yaw": 0.25, "posture": "standing_window"},
     {"id": "bed", "label": "Bed", "pos": [0.58, 0.0, -0.95], "yaw": -0.58, "posture": "seated_relaxed"},
 )
-_DESK_ALIASES = frozenset({"desk", "study_desk", "study desk", "study table", "study", "table", "chair", "kursi", "cher"})
+_DESK_ALIASES = frozenset({"desk", "study_desk", "study desk", "study table", "study", "table", "chair"})
 _BED_ALIASES = frozenset({"bed", "lounge", "lounge_spot", "lounge spot", "couch", "sofa"})
-_WINDOW_ALIASES = frozenset({"window", "khidki"})
+_WINDOW_ALIASES = frozenset({"window"})
 
 
 def resolve_anchor_alias(raw: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Resolve anchor id/alias ('chair'/'kursi'/'cher' -> desk/study_desk, 'lounge' -> bed/lounge_spot)."""
+    """Resolve anchor id/alias ('chair' -> desk/study_desk, 'lounge' -> bed/lounge_spot)."""
     t = " ".join(str(raw or "").strip().lower().replace("_", " ").split())
     if not t or not anchors:
         return None
@@ -228,8 +228,8 @@ _SLOT_MOOD_BASELINE: dict[str, tuple[str, float, float]] = {
     "night": ("cozy", 0.48, 0.45),
     "late_night": ("quiet", 0.28, 0.22),
 }
-_STRESS_TONE_WORDS = frozenset({"tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress", "stressed", "upset", "anxious"})
-_PLAYFUL_TONE_WORDS = frozenset({"haha", "lol", "joke", "funny", "roast", "tease", "maza", "mast", "boom", "bro", "yay", "awesome"})
+_STRESS_TONE_WORDS = frozenset({"tired", "sad", "stuck", "frustrated", "exhausted", "stress", "stressed", "upset", "anxious"})
+_PLAYFUL_TONE_WORDS = frozenset({"haha", "lol", "joke", "funny", "roast", "tease", "boom", "bro", "yay", "awesome"})
 
 
 class LifeEngine:

@@ -92,9 +92,10 @@ class TestVoiceModules(unittest.TestCase):
 
         en_path, hi_path = self.models_dir / EN_MODEL, self.models_dir / HI_MODEL
         en_path.write_bytes(b"en")
-        self.assertEqual(Path(select_voice_path("नमस्ते दुनिया", self.models_dir)), en_path)
+        self.assertEqual(Path(select_voice_path("Hello world", self.models_dir)), en_path)
         hi_path.write_bytes(b"hi")
-        self.assertEqual(Path(select_voice_path("नमस्ते दुनिया", self.models_dir)), hi_path)
+        # English-only default: even non-Latin input stays on en_path when available.
+        self.assertEqual(Path(select_voice_path("नमस्ते दुनिया", self.models_dir)), en_path)
         self.assertEqual(Path(select_voice_path("Hello world", self.models_dir)), en_path)
         en_path.unlink()
         self.assertEqual(Path(select_voice_path("Hello world", self.models_dir)), hi_path)
