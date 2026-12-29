@@ -440,6 +440,10 @@ def _dedup_history_for_prompt(history: list[dict[str, str]]) -> list[dict[str, s
     return out
 
 
+class _TurnCancelled(Exception):
+    """Internal control-flow signal raised when an active turn is cancelled."""
+
+
 def _stream_buffered_impl(
     client: OllamaClient,
     msgs: list[dict[str, str]],
@@ -452,6 +456,7 @@ def _stream_buffered_impl(
     repeat_penalty: float | None = 1.14,
     num_predict: int | None = None,
     temperature: float | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[Any, str]:
     import inspect
     from assistant.entities.registry import extract_expression_tag
@@ -460,6 +465,8 @@ def _stream_buffered_impl(
 
     def _send_tok(piece: str) -> None:
         nonlocal emitted_acc, tag_gap
+        if cancel_event is not None and cancel_event.is_set():
+            raise _TurnCancelled()
         if not piece:
             return
         out = piece
@@ -514,6 +521,8 @@ def _stream_buffered_impl(
         _send_tok(clean)
     def on_tok(chunk: str) -> None:
         nonlocal state, expr_sent
+        if cancel_event is not None and cancel_event.is_set():
+            raise _TurnCancelled()
         if state == "stream":
             if chunk:
                 _emit_clean(chunk)
@@ -575,6 +584,8 @@ def _stream_buffered_impl(
     except (TypeError, ValueError):
         pass
     res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think, **opt_kw)
+    if cancel_event is not None and cancel_event.is_set():
+        raise _TurnCancelled()
     if think and res.ok and not res.content.strip():
         emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf, tag_tail, emitted_acc, tag_gap = "pending", [], "", "", False
         res = client.chat_stream(msgs, think=False, on_token=on_tok, **opt_kw)
@@ -607,6 +618,8 @@ def _kb_hits(self, text: str, reg: Any) -> tuple[str, list[str]]:
 
 def _runtime(self, memory: MemoryStore) -> tuple[Any, OllamaClient]:
     _cfg, reg, cli = build_runtime(config=self.cfg, confirm_cb=self.confirm, memory=memory, life=self.life)
+    if hasattr(self, "_session_allow") and hasattr(self, "_always_allow"):
+        reg.attach_grants(self._session_allow, self._always_allow, on_grant=self._on_grant, lock=self._grant_lock)
     return reg, (self._client_override or cli)
 
 def _stream_buffered(
@@ -627,6 +640,7 @@ def _stream_buffered(
         client, msgs, think, emit,
         on_stream_tok=on_stream_tok, on_expr=on_expr, on_inline_expr=on_inline_expr, defer_emit=defer_emit,
         repeat_penalty=repeat_penalty, num_predict=num_predict, temperature=temperature,
+        cancel_event=getattr(self, "cancel_event", None),
     )
 
 def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
@@ -776,7 +790,10 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         session_voice_on = self.typed_voice_mode
     memory, reply, sid = MemoryStore(self.cfg.memory_db_path), "", self._current_session_id()
     vibe_name = ""
+    turn_cancelled = False
+    pipe_streamer: Any = None
     self.tl.emit = emit
+    self.begin_turn()
     try:
         reg, client = self._runtime(memory); self.set_state("THINKING")
         active_ent = self.active_entity()
@@ -1042,6 +1059,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 on_audio_start=_pipe_audio_start, on_segment=_pipe_segment,
                 on_amplitude=_pipe_mouth, t0=t_lc,
             )
+            self.set_active_streamer(pipe_streamer)
         def _on_pipe_tok(chunk: str) -> None:
             nonlocal c_ttft_ms
             if c_ttft_ms < 0: c_ttft_ms = (time.monotonic() - t_lc) * 1000.0
@@ -1068,6 +1086,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         if not res.ok:
             if pipe_streamer is not None: pipe_streamer.finish()
             emit("error", {"message": res.error or "model request failed"})
+        elif self.cancel_event.is_set():
+            raise _TurnCancelled()
         elif state != "stream" and active_ent["kind"] != "pet" and (call := parse_tool_call(res.content)) is not None:
             if pipe_streamer is not None: pipe_streamer.finish()
             reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, call, message, active_lang, emit, voice=want_speak))
@@ -1118,6 +1138,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                             flush=True,
                         )
                     except Exception as exc:
+                        if self.cancel_event.is_set():
+                            raise _TurnCancelled()
                         print(f"[TTS fallback] kokoro pipe failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
                         if pipe_audio_sent:
                             with pipe_emit_lock:
@@ -1143,5 +1165,25 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 )
                 if beats:
                     emit("expression_beats", {"entity_id": ent_id, "beats": beats})
-    except Exception as exc: emit("error", {"message": str(exc)})
-    finally: memory.close(); self.set_state("IDLE"); self.tl.emit = None; emit("done", {"reply": reply, "lang": active_lang, "vibe": vibe_name, "user_text": message})
+    except _TurnCancelled:
+        turn_cancelled = True
+        if pipe_streamer is not None and hasattr(pipe_streamer, "cancel"):
+            pipe_streamer.cancel()
+        emit("mouth", {"level": 0.0})
+    except Exception as exc:
+        if self.cancel_event.is_set():
+            turn_cancelled = True
+            emit("mouth", {"level": 0.0})
+        else:
+            emit("error", {"message": str(exc)})
+    finally:
+        self.set_active_streamer(None)
+        if hasattr(self, "end_turn"):
+            self.end_turn()
+        memory.close()
+        self.set_state("IDLE")
+        self.tl.emit = None
+        done_payload: dict[str, Any] = {"reply": reply, "lang": active_lang, "vibe": vibe_name, "user_text": message}
+        if turn_cancelled or self.cancel_event.is_set():
+            done_payload["cancelled"] = True
+        emit("done", done_payload)

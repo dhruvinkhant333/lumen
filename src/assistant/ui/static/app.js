@@ -61,11 +61,14 @@ const kbRefresh = document.getElementById("kb-refresh");
 const auditRefresh = document.getElementById("audit-refresh");
 const reminderList = document.getElementById("reminder-list");
 
-const confirmCard = document.getElementById("confirm-card");
+const confirmCard = document.getElementById("confirm-modal");
 const confirmTool = document.getElementById("confirm-tool");
 const confirmPreview = document.getElementById("confirm-preview");
-const confirmApprove = document.getElementById("confirm-approve");
+const confirmOnce = document.getElementById("confirm-once");
+const confirmSession = document.getElementById("confirm-session");
+const confirmAlways = document.getElementById("confirm-always");
 const confirmDeny = document.getElementById("confirm-deny");
+const btnStopTurn = document.getElementById("btn-stop-turn");
 
 AriaPresence.init(roomStage);
 
@@ -78,6 +81,7 @@ let isListening = false;
 let currentState = "IDLE";
 let inFlightCount = 0;
 let activeConfirmId = null;
+let activeStreamCtrl = null;
 let pollTimer = null;
 let appliedServerUi = false;
 let openDrawerTab = "knowledge";
@@ -140,12 +144,37 @@ function applyTheme(theme) {
   try { localStorage.setItem("companion_theme", clean); } catch (_e) {}
 }
 
+function isTurnActive() {
+  if (currentState === "SPEAKING" || currentState === "THINKING" || currentState === "EXECUTING") return true;
+  return Boolean(activeStreamCtrl || (inFlightCount > 0 && !activeConfirmId && currentState !== "WAITING_APPROVAL"));
+}
+
+function syncStopButton() {
+  if (!btnStopTurn) return;
+  btnStopTurn.classList.toggle("hidden", !isTurnActive());
+}
+
+async function stopActiveTurn() {
+  const ctrl = activeStreamCtrl;
+  activeStreamCtrl = null;
+  if (ctrl) ctrl.abort();
+  clearBeatTimers();
+  if (activeRevealCancel) activeRevealCancel();
+  AriaPresence.setVisemes([]);
+  AriaPresence.setAudioLevel(0);
+  sendBtn.disabled = false;
+  setUIState("IDLE");
+  await fetch("/api/voice/cancel", { method: "POST", headers: headers(), body: JSON.stringify({}) }).catch(() => {});
+  pollStatus();
+}
+
 function setUIState(st) {
   const clean = st || "IDLE";
   currentState = clean;
   statePill.dataset.state = clean;
   statePill.textContent = STATE_LABELS[clean] || clean;
   AriaPresence.setState(clean);
+  syncStopButton();
 }
 
 function applyLifeSnapshot(life) {
@@ -600,6 +629,7 @@ function showConfirm(pending) {
   if (!pending) {
     activeConfirmId = null;
     confirmCard.classList.add("hidden");
+    syncStopButton();
     return;
   }
   activeConfirmId = pending.id;
@@ -609,13 +639,15 @@ function showConfirm(pending) {
   setUIState("WAITING_APPROVAL");
 }
 
-async function resolveConfirm(approved) {
+async function resolveConfirm(decision) {
   if (!activeConfirmId) return;
   const id = activeConfirmId;
+  const dec = typeof decision === "string" ? decision : (decision ? "once" : "deny");
   activeConfirmId = null;
   confirmCard.classList.add("hidden");
+  syncStopButton();
   try {
-    await fetch("/api/confirm", { method: "POST", headers: headers(), body: JSON.stringify({ id, approved }) });
+    await fetch("/api/confirm", { method: "POST", headers: headers(), body: JSON.stringify({ id, decision: dec, approved: dec !== "deny" }) });
   } finally {
     pollStatus();
   }
@@ -958,9 +990,13 @@ async function sendChat(message) {
   let turnVibe = "";
   let streamedText = "";
   const lang = "en";
+  const ctrl = new AbortController();
+  activeStreamCtrl = ctrl;
+  syncStopButton();
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: headers(),
+      signal: ctrl.signal,
       body: JSON.stringify({ message, think_mode: thinkMode, lang, language: lang }),
     });
     if (!res.ok || !res.body) {
@@ -1069,7 +1105,14 @@ async function sendChat(message) {
       } else if (ev === "done") {
         if (data.lang) turnLang = data.lang;
         if (data.vibe) turnVibe = data.vibe;
-        if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
+        if (data.cancelled) {
+          AriaPresence.setVisemes([]);
+          AriaPresence.setAudioLevel(0);
+          if (activeRevealCancel) activeRevealCancel();
+          const partial = fullText || data.reply || streamedText || "";
+          if (partial) renderFormattedText(assistant.body, partial);
+          else if (assistant.body.textContent === "Thinking..." || !assistant.body.textContent) assistant.body.textContent = "Stopped.";
+        } else if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
         else {
           const finalReply = fullText || data.reply || streamedText || "";
           if (voicePending && finalReply && !revealed) {
@@ -1093,11 +1136,22 @@ async function sendChat(message) {
     if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
     if (hubOpen && openDrawerTab === "reminders") loadReminders();
   } catch (err) {
-    assistant.wrap.className = "bubble error";
-    assistant.body.textContent = `Request failed: ${err.message}`;
+    if (err?.name === "AbortError") {
+      AriaPresence.setVisemes([]);
+      AriaPresence.setAudioLevel(0);
+      if (activeRevealCancel) activeRevealCancel();
+      const partial = fullText || streamedText || "";
+      if (partial) renderFormattedText(assistant.body, partial);
+      else assistant.body.textContent = "Stopped.";
+    } else {
+      assistant.wrap.className = "bubble error";
+      assistant.body.textContent = `Request failed: ${err.message}`;
+    }
   } finally {
+    if (activeStreamCtrl === ctrl) activeStreamCtrl = null;
     inFlightCount = Math.max(0, inFlightCount - 1);
     sendBtn.disabled = false;
+    syncStopButton();
     pollStatus();
     schedulePoll();
   }
@@ -1214,9 +1268,12 @@ async function stopVoiceStream() {
       else { renderFormattedText(assistant.body, finalTxt); feed.scrollTop = feed.scrollHeight; }
     }
   };
+  const ctrl = new AbortController();
+  activeStreamCtrl = ctrl;
+  syncStopButton();
   try {
     const lang = "en";
-    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
+    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), signal: ctrl.signal, body: JSON.stringify({ lang, language: lang }) });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       addBubble("error", errData.error || `HTTP ${res.status}`);
@@ -1286,34 +1343,53 @@ async function stopVoiceStream() {
         target.body.textContent = data.message || "Voice error.";
       } else if (ev === "done") {
         AriaPresence.setAudioLevel(0);
-        if (!revealed && fullText) flushInstant();
-        if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
-        const finalVReply = fullText || data.reply || "";
-        if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
-          attachBubbleFeedback(assistant, {
-            userText: data.transcript || lastTranscript,
-            replyText: finalVReply,
-            lang: data.lang || activeLang(),
-            vibe: data.vibe || "",
-          });
+        if (data.cancelled) {
+          AriaPresence.setVisemes([]);
+          if (activeRevealCancel) activeRevealCancel();
+          const partial = fullText || data.reply || streamedText || "";
+          if (assistant) renderFormattedText(assistant.body, partial || "Stopped.");
+        } else {
+          if (!revealed && fullText) flushInstant();
+          if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
+          const finalVReply = fullText || data.reply || "";
+          if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
+            attachBubbleFeedback(assistant, {
+              userText: data.transcript || lastTranscript,
+              replyText: finalVReply,
+              lang: data.lang || activeLang(),
+              vibe: data.vibe || "",
+            });
+          }
         }
         if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
       }
     });
   } catch (err) {
-    flushInstant();
-    addBubble("error", `Voice stop error: ${err.message}`);
+    if (err?.name === "AbortError") {
+      AriaPresence.setVisemes([]);
+      AriaPresence.setAudioLevel(0);
+      if (activeRevealCancel) activeRevealCancel();
+      if (assistant && !(fullText || streamedText)) assistant.body.textContent = "Stopped.";
+    } else {
+      flushInstant();
+      addBubble("error", `Voice stop error: ${err.message}`);
+    }
   } finally {
+    if (activeStreamCtrl === ctrl) activeStreamCtrl = null;
     clearTimeout(syncTimer);
     inFlightCount = Math.max(0, inFlightCount - 1);
+    syncStopButton();
     pollStatus();
     schedulePoll();
   }
 }
 
 // Event bindings
-confirmApprove.addEventListener("click", () => resolveConfirm(true));
-confirmDeny.addEventListener("click", () => resolveConfirm(false));
+confirmOnce?.addEventListener("click", () => resolveConfirm("once"));
+confirmSession?.addEventListener("click", () => resolveConfirm("session"));
+confirmAlways?.addEventListener("click", () => resolveConfirm("always"));
+confirmDeny?.addEventListener("click", () => resolveConfirm("deny"));
+btnStopTurn?.addEventListener("click", () => stopActiveTurn());
 cleanViewBtn.addEventListener("click", () => setCleanView(true));
 restoreUiBtn.addEventListener("click", () => setCleanView(false));
 hubClose?.addEventListener("click", closeDrawer);
@@ -1329,11 +1405,26 @@ document.addEventListener("keydown", (ev) => {
     toggleHubModal();
     return;
   }
-  if (ev.key === "Escape" && hubOpen) {
+  if (ev.key === "Escape") {
     const entOpen = !document.getElementById("entities-modal-backdrop")?.classList.contains("hidden");
     const appsOpen = !document.getElementById("apps-modal-backdrop")?.classList.contains("hidden");
     const pinOpen = !document.getElementById("pin-hint")?.classList.contains("hidden");
-    if (!entOpen && !appsOpen && !pinOpen) closeDrawer();
+    if (entOpen || appsOpen || pinOpen) return;
+    const confirmOpen = Boolean(confirmCard && !confirmCard.classList.contains("hidden"));
+    if (confirmOpen) {
+      ev.preventDefault();
+      resolveConfirm("deny");
+      return;
+    }
+    if (hubOpen) {
+      ev.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (isTurnActive()) {
+      ev.preventDefault();
+      stopActiveTurn();
+    }
   }
 });
 settingsCtrl.bind();

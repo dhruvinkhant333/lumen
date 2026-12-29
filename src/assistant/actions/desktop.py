@@ -150,7 +150,8 @@ def register_desktop_tools(
         if mode == "off":
             raise PermissionError(f"App '{name}' is turned off in App Permissions.")
         if mode == "ask":
-            if not registry.confirm_cb(f"Open app '{name}' ({binary})"):
+            raw_dec = registry.confirm_cb(f"Open app '{name}' ({binary})") if registry.confirm_cb else False
+            if raw_dec not in (True, "once", "session", "always"):
                 raise PermissionError(f"Opening '{name}' was denied.")
         return f"Opened '{name}' ({binary}, pid {launch_detached([binary])})."
 

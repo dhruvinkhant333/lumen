@@ -43,36 +43,41 @@ def unregister_playback_proc(proc: subprocess.Popen[bytes]) -> None:
         _ACTIVE_PLAY_PROCS.discard(proc)
 
 
+def _stop_playback_proc(proc: subprocess.Popen[bytes], wait_s: float = 0.4) -> None:
+    """Terminate a playback subprocess quickly with kill fallback."""
+    if proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except (BrokenPipeError, OSError):
+        return
+    try:
+        proc.wait(timeout=wait_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        proc.kill()
+    except (BrokenPipeError, OSError):
+        return
+    try:
+        proc.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def stop_active_playback() -> int:
     """Terminate/kill all active playback processes immediately; suppress pipe errors."""
     with _ACTIVE_PLAY_LOCK:
         procs = list(_ACTIVE_PLAY_PROCS)
         _ACTIVE_PLAY_PROCS.clear()
     for proc in procs:
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except (BrokenPipeError, OSError, ValueError):
-                pass
-        if proc.poll() is not None:
-            continue
-        try:
-            proc.terminate()
-        except (BrokenPipeError, OSError):
-            continue
-        try:
-            proc.wait(timeout=0.4)
-            continue
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            proc.kill()
-        except (BrokenPipeError, OSError):
-            continue
-        try:
-            proc.wait(timeout=0.4)
-        except subprocess.TimeoutExpired:
-            pass
+        _stop_playback_proc(proc)
     return len(procs)
 
 
@@ -195,7 +200,8 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
     target = Path(wav_path)
     if not target.exists():
         raise AudioError(f"WAV file not found: {wav_path}")
-    if stop_event is not None and stop_event.is_set():
+    eff_stop = stop_event if stop_event is not None else _ACTIVE_STOP_EVENT
+    if eff_stop is not None and eff_stop.is_set():
         return
 
     proc: subprocess.Popen[bytes] | None = None
@@ -208,13 +214,14 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
         )
         register_playback_proc(proc)
         while proc.poll() is None:
-            if stop_event is not None and stop_event.is_set():
-                proc.terminate()
+            if eff_stop is not None and eff_stop.is_set():
+                _stop_playback_proc(proc)
                 break
             time.sleep(0.03)
-        proc.wait(timeout=2)
+        if proc.poll() is None:
+            proc.wait(timeout=2)
     except OSError as exc:
-        if stop_event is not None and stop_event.is_set():
+        if eff_stop is not None and eff_stop.is_set():
             return
         raise AudioError(f"Failed to run {PLAY_CMD}: {exc}") from exc
     finally:
@@ -224,7 +231,7 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
         else:
             stderr = ""
 
-    if stop_event is not None and stop_event.is_set():
+    if eff_stop is not None and eff_stop.is_set():
         return
     if proc is not None and proc.returncode not in (0, None):
         suffix = f": {stderr}" if stderr else ""
@@ -362,7 +369,10 @@ def play_pcm_stream(
             if proc is not None:
                 unregister_playback_proc(proc)
                 if proc.poll() is None:
-                    _stop_process(proc)
+                    if eff_stop is not None and eff_stop.is_set():
+                        _stop_playback_proc(proc)
+                    else:
+                        _stop_process(proc)
                 _read_stderr_snippet(proc)
 
     # Fallback: concatenate to temp WAV and play with pw-play.

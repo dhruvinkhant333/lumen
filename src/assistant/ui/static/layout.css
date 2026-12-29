@@ -803,11 +803,13 @@ button, input, textarea, select {
   flex-shrink: 0; margin: 0 14px 10px; padding: 11px 13px; border-radius: 14px;
   border: 1px solid var(--amber); background: var(--glass-strong);
 }
-.approval-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.approval-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 7px; }
 .approval-title { font-size: 12.5px; font-weight: 700; color: var(--amber); }
 .approval-tool { font-size: 11px; color: var(--muted); }
-.approval-actions { display: flex; align-items: center; gap: 6px; }
-.approve-btn { appearance: none; border-radius: 999px; font-size: 11.5px; font-weight: 600; padding: 5px 12px; cursor: pointer; background: var(--amber); color: #1c1202; border: 1px solid var(--amber); }
+.approval-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.approve-btn { appearance: none; border-radius: 999px; font-size: 11.5px; font-weight: 600; padding: 4px 11px; cursor: pointer; background: var(--amber); color: #1c1202; border: 1px solid var(--amber); }
+.approval-tier-btn { font-size: 11px; padding: 4px 10px; }
+.approval-deny-btn { font-size: 11px; padding: 4px 10px; margin-left: auto; }
 .approval-preview { margin: 0; padding: 7px 9px; border-radius: 8px; background: rgba(0, 0, 0, 0.34); font-size: 11px; color: var(--text); white-space: pre-wrap; max-height: 96px; overflow-y: auto; }
 
 /* Reserved compact action slot above composer (M17 Barge-In & M18 Hybrid Controls) */
@@ -815,12 +817,29 @@ button, input, textarea, select {
   flex-shrink: 0;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   min-height: 6px;
   padding: 0 14px;
 }
-.chat-action-bar:not(:empty) {
+.chat-action-bar:has(> :not(.hidden)) {
   padding: 4px 14px 6px;
+}
+.stop-turn-btn {
+  appearance: none;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  cursor: pointer;
+  letter-spacing: 0.01em;
+}
+.stop-turn-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.36);
 }
 
 /* Bottom Composer */
@@ -1028,3 +1047,40 @@ button, input, textarea, select {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* Milestone 17: Active permission grants banner (no inner blur) */
+.grants-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--glass-border-soft);
+  background: rgba(0, 0, 0, 0.16);
+  flex-shrink: 0;
+}
+.grants-label { font-size: 11px; font-weight: 600; color: var(--muted); margin-right: 2px; }
+.grant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border-soft);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 10.5px;
+  color: var(--text);
+}
+.grant-tier { color: var(--amber); font-size: 9.5px; text-transform: uppercase; }
+.grant-revoke-btn {
+  appearance: none;
+  border: 1px solid rgba(252, 165, 165, 0.4);
+  background: rgba(252, 165, 165, 0.12);
+  color: var(--danger);
+  border-radius: 999px;
+  font-size: 10px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+.grant-revoke-btn:hover { background: rgba(252, 165, 165, 0.24); }
+.grant-revoke-btn:disabled { opacity: 0.45; cursor: default; }

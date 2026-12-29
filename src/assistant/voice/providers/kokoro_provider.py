@@ -378,6 +378,7 @@ class KokoroSentenceStreamer:
         self._synth_fn = synth_fn
         self.t0 = time.monotonic() if t0 is None else t0
         self._chunker = SentenceChunker()
+        self.cancel_event = threading.Event()
         self._sent_q: queue.Queue[tuple[str, str | None] | None] = queue.Queue()
         self._pcm_q: queue.Queue[tuple[int, str, str | None, bytes, int, list[dict[str, Any]], list[dict[str, Any]]] | BaseException | None] = queue.Queue()
         self._started = False
@@ -393,7 +394,22 @@ class KokoroSentenceStreamer:
         self.segments_emitted = 0
 
     def _stopped(self) -> bool:
-        return bool((self.stop_event is not None and self.stop_event.is_set()) or (self.stop_check is not None and self.stop_check()))
+        return bool(
+            self.cancel_event.is_set()
+            or (self.stop_event is not None and self.stop_event.is_set())
+            or (self.stop_check is not None and self.stop_check())
+        )
+
+    def cancel(self) -> None:
+        """Immediately abort synthesis/playback and drain pending sentence queues."""
+        self.cancel_event.set()
+        for q in (self._sent_q, self._pcm_q):
+            while True:
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            q.put(None)
 
     def _amp(self, v: float) -> None:
         if self._cb is not None:
@@ -575,8 +591,8 @@ class KokoroSentenceStreamer:
             if pw_proc is not None:
                 unregister_playback_proc(pw_proc)
                 if pw_proc.poll() is None:
-                    try: pw_proc.terminate()
-                    except OSError: pass
+                    from assistant.voice.audio import _stop_playback_proc
+                    _stop_playback_proc(pw_proc)
                 if pw_proc.stderr is not None:
                     try: pw_proc.stderr.close()
                     except OSError: pass
@@ -667,8 +683,8 @@ def stream_kokoro_to_pwcat(
         if pw_proc is not None:
             unregister_playback_proc(pw_proc)
             if pw_proc.poll() is None:
-                try: pw_proc.terminate()
-                except OSError: pass
+                from assistant.voice.audio import _stop_playback_proc
+                _stop_playback_proc(pw_proc)
             if pw_proc.stderr is not None:
                 try: pw_proc.stderr.close()
                 except OSError: pass

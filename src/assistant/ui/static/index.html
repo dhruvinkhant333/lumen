@@ -221,6 +221,7 @@
 
           <!-- Tab: Audit Log -->
           <div id="tab-audit" class="drawer-body hidden">
+            <div id="perm-grants-banner" class="grants-banner hidden" aria-label="Active tool grants"></div>
             <div id="audit-list" class="scroll-list hub-scroll hub-grid-2">
               <div class="empty-note">No audit entries yet.</div>
             </div>
@@ -421,22 +422,26 @@
         </div>
       </div>
 
-      <div id="confirm-card" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
+      <div id="confirm-modal" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
         <div class="approval-head">
           <div>
             <div id="confirm-title" class="approval-title">Approval needed</div>
             <div id="confirm-tool" class="approval-tool mono">confirm_write</div>
           </div>
           <div class="approval-actions">
-            <button type="button" id="confirm-deny" class="hud-btn">Deny</button>
-            <button type="button" id="confirm-approve" class="approve-btn">Approve</button>
+            <button type="button" id="confirm-once" class="approve-btn">Allow Once</button>
+            <button type="button" id="confirm-session" class="hud-btn approval-tier-btn">This Session</button>
+            <button type="button" id="confirm-always" class="hud-btn approval-tier-btn">Always</button>
+            <button type="button" id="confirm-deny" class="hud-btn approval-deny-btn">Deny</button>
           </div>
         </div>
         <pre id="confirm-preview" class="approval-preview mono"></pre>
       </div>
 
       <!-- Reserved compact slot for future M17 Barge-In Stop & M18 Hybrid Local/Cloud/Vision controls -->
-      <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls"></div>
+      <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls">
+        <button type="button" id="btn-stop-turn" class="stop-turn-btn hidden" title="Stop active response (Esc)" aria-label="Stop response">Stop · Esc</button>
+      </div>
 
       <form id="chat-form" class="composer-wrap" autocomplete="off">
         <div class="command-pill compact-composer">

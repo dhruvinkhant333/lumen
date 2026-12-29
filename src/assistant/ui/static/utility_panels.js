@@ -1,5 +1,6 @@
 /** Daily utility dashboard panels: Health pill, Monitor rings, Knowledge, Audit, Memory filter. */
 import { createTelemetryMonitor } from "/static/telemetry_rings.js";
+import { createJobPoller, loadPermissionGrants } from "/static/hub_extras.js";
 
 const csrfToken = () => document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const authHeaders = () => ({ "Content-Type": "application/json", "X-Companion-Token": csrfToken() });
@@ -35,9 +36,10 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
   const kbReindexBtn = $("kb-reindex-btn"), kbRefreshBtn = $("kb-refresh"), kbRootsList = $("kb-roots-list");
   const kbAddForm = $("kb-add-form"), kbAddInput = $("kb-add-input"), kbAddError = $("kb-add-error");
   const kbSearchInput = $("kb-search-input"), kbSearchStatus = $("kb-search-status"), kbSearchList = $("kb-search-list");
-  const auditRefreshBtn = $("audit-refresh"), auditList = $("audit-list");
+  const auditRefreshBtn = $("audit-refresh"), auditList = $("audit-list"), grantsBanner = $("perm-grants-banner");
   const memSearchInput = $("mem-search-input"), memFilterCat = $("mem-filter-cat"), memoryList = $("memory-list");
   let healthTimer = null, searchTimer = null;
+  const reindexJob = createJobPoller({ btn: kbReindexBtn, metaEl: kbMeta, showError: showKbError, authHeaders, onFinished: async () => { await loadKbRoots(); if (kbSearchInput?.value.trim()) await runKbSearch(); } });
 
   async function refreshHealth() {
     if (!healthPill) return;
@@ -171,6 +173,7 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
 
   async function loadAudit() {
     if (!auditList) return;
+    loadPermissionGrants(grantsBanner, authHeaders);
     try {
       const res = await fetch("/api/audit?limit=60", { cache: "no-store" });
       if (!res.ok) return;
@@ -180,7 +183,7 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
       for (const e of entries) {
         const row = el("div", "item-card audit-row");
         const dec = String(e.decision || "?"), out = String(e.outcome || "?");
-        const ok = dec === "allowed" && out === "ok";
+        const ok = (dec === "allowed" || dec.startsWith("allowed_")) && out === "ok";
         const top = el("div", "audit-top");
         top.append(el("span", "audit-time mono", shortLocalTime(e.timestamp)), el("span", "audit-tool mono", e.tool || "?"), el("span", `tag-chip audit-status ${ok ? "audit-ok" : "audit-err"}`, `${dec}/${out}`));
         const meta = el("div", "item-meta");
@@ -224,16 +227,7 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
     const p = kbAddInput?.value.trim() || "";
     if (p && await mutateKbRoot("add", p)) kbAddInput.value = "";
   });
-  kbReindexBtn?.addEventListener("click", async () => {
-    kbReindexBtn.disabled = true;
-    showKbError("");
-    try {
-      const out = runConfirmedAction ? await runConfirmedAction("/api/index", "POST", {}) : { ok: false, data: { error: "Action handler unavailable." } };
-      if (!out.ok) showKbError(out.data?.error || "Re-index cancelled.");
-      await loadKbRoots();
-      if (kbSearchInput?.value.trim()) await runKbSearch();
-    } finally { kbReindexBtn.disabled = false; }
-  });
+  kbReindexBtn?.addEventListener("click", () => reindexJob.submitReindex());
   kbSearchInput?.addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runKbSearch, 220); });
   kbSearchInput?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(searchTimer); runKbSearch(); } });
   memSearchInput?.addEventListener("input", applyMemoryFilter);
