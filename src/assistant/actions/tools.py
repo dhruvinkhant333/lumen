@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,79 @@ def _system_status(config: Config) -> str:
     else:
         lines.append(f"GPU: {err or 'n/a'}")
     return "\n\n".join(lines)
+
+
+def _parse_int_metric(raw: str) -> int | None:
+    m = re.search(r"-?\d+(?:\.\d+)?", raw or "")
+    return int(round(float(m.group(0)))) if m else None
+
+
+def get_system_health(config: Config) -> dict[str, Any]:
+    """Return structured RAM, disk, and GPU (RTX 3050 throttle) health metrics."""
+    ram: dict[str, Any] = {"used_mb": None, "total_mb": None, "summary": "n/a"}
+    rc, out, err = _run_cmd(["free", "-m"])
+    if rc == 0 and out:
+        for line in out.splitlines():
+            parts = line.split()
+            if parts and parts[0].lower().startswith("mem:") and len(parts) >= 3:
+                try:
+                    total_mb, used_mb = int(parts[1]), int(parts[2])
+                    ram = {"used_mb": used_mb, "total_mb": total_mb, "summary": f"{used_mb}/{total_mb} MB"}
+                except ValueError:
+                    ram["summary"] = line.strip()
+                break
+    elif err:
+        ram["summary"] = err
+
+    disk: dict[str, Any] = {"used": None, "avail": None, "pct": None, "summary": "n/a"}
+    rc, out, err = _run_cmd(["df", "-h", "."], cwd=config.workspace_root)
+    if rc == 0 and out:
+        rows = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if len(rows) >= 2:
+            parts = rows[-1].split()
+            if len(parts) >= 5:
+                used, avail, pct = parts[-4], parts[-3], parts[-2]
+                disk = {"used": used, "avail": avail, "pct": pct, "summary": f"{used} used, {avail} free ({pct})"}
+    elif err:
+        disk["summary"] = err
+
+    gpu: dict[str, Any] = {
+        "available": False,
+        "pstate": None,
+        "mem_clk_mhz": None,
+        "vram_used_mib": None,
+        "vram_total_mib": None,
+        "temp_c": None,
+        "throttled": False,
+        "warning": "",
+    }
+    rc, out, _err = _run_cmd([
+        "nvidia-smi",
+        "--query-gpu=pstate,clocks.mem,memory.used,memory.total,temperature.gpu",
+        "--format=csv,noheader",
+    ])
+    if rc == 0 and out:
+        first_line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+        cols = [c.strip() for c in first_line.split(",")]
+        if len(cols) >= 5:
+            pstate = cols[0].upper()
+            mem_clk = _parse_int_metric(cols[1])
+            vram_used = _parse_int_metric(cols[2])
+            vram_total = _parse_int_metric(cols[3])
+            temp_c = _parse_int_metric(cols[4])
+            throttled = pstate == "P5" or (mem_clk is not None and mem_clk <= 810)
+            warning = "GPU throttled/low-clock (P5 or <=810 MHz memory clock)." if throttled else ""
+            gpu = {
+                "available": True,
+                "pstate": pstate,
+                "mem_clk_mhz": mem_clk,
+                "vram_used_mib": vram_used,
+                "vram_total_mib": vram_total,
+                "temp_c": temp_c,
+                "throttled": throttled,
+                "warning": warning,
+            }
+    return {"ram": ram, "disk": disk, "gpu": gpu}
 
 def _git_status(root: Path) -> str:
     rc, status_out, status_err = _run_cmd(["git", "status", "--short", "--branch"], cwd=root)
@@ -235,13 +309,57 @@ def register_default_tools(
 
     def _kb_target(a: dict[str, Any]) -> Path:
         raw = str(a.get("path") or "").strip()
+        if "\x00" in raw:
+            raise PermissionError("Path contains null byte.")
+        if raw and is_sensitive_path(raw):
+            raise PermissionError(f"Access to sensitive path blocked: {raw}")
         p = Path(raw).expanduser() if raw else config.knowledge_roots[0]
         if not p.is_absolute():
             p = config.knowledge_roots[0] / p
         resolved = p.resolve(strict=False)
-        if not any(resolved.is_relative_to(r) for r in config.knowledge_roots):
+        roots = tuple(r.resolve(strict=False) for r in config.knowledge_roots)
+        if is_sensitive_path(resolved) or not any(resolved.is_relative_to(r) for r in roots):
             raise PermissionError(f"Path outside approved knowledge roots: {raw or p}")
         return resolved
+
+    def git_status_tool(a: dict[str, Any]) -> str:
+        raw = str(a.get("path") or "").strip()
+        if not raw:
+            return _git_status(registry.allowed_root)
+        target = _kb_target({"path": raw})
+        if not target.exists():
+            raise FileNotFoundError(f"Path not found: {target}")
+        return _git_status(target if target.is_dir() else target.parent)
+
+    def _note_params(a: dict[str, Any]) -> tuple[Path, str, str, bytes]:
+        raw_title = str(a.get("title") or "")
+        if "\x00" in raw_title or ".." in Path(raw_title.replace("\\", "/")).parts:
+            raise PermissionError(f"Invalid note title (traversal blocked): {raw_title!r}")
+        title = raw_title.strip()
+        content = str(a.get("content") or "").strip()
+        if not title:
+            raise ValueError("Note title is required.")
+        if not content:
+            raise ValueError("Note content is required.")
+        slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "note"
+        date_str = datetime.now().strftime("%Y-%m-%d")
+        notes_dir = (config.data_dir / "notes").resolve()
+        target = registry.safe_path(config.data_dir / "notes" / f"{date_str}_{slug}.md")
+        if not target.is_relative_to(notes_dir):
+            raise PermissionError("Note path escapes data/notes.")
+        rel = _rel(target, registry.allowed_root)
+        raw = f"# {title}\n\n{content}\n".encode("utf-8")
+        return target, rel, title, raw
+
+    def preview_note(a: dict[str, Any]) -> str:
+        _target, rel, title, raw = _note_params(a)
+        return f"Save note to '{rel}' | Title: {title} | Size: {len(raw)} bytes"
+
+    def save_note(a: dict[str, Any]) -> str:
+        target, rel, _title, raw = _note_params(a)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        return f"Saved note '{rel}' ({len(raw)} bytes)."
 
     def preview_index(a: dict[str, Any]) -> str:
         target = _kb_target(a)
@@ -316,9 +434,10 @@ def register_default_tools(
         return f"Wrote redacted handoff pack '{rel}' ({len(raw)} bytes, redacted: {n}).\nNext: agy \"Read {rel} and execute the task described inside.\""
 
     registry.register("system_status", LEVEL_READ_ONLY, lambda _a: _system_status(config), "Report RAM, disk, and GPU status.")
-    registry.register("git_status", LEVEL_READ_ONLY, lambda _a: _git_status(registry.allowed_root), "Report git branch, status, and diff stat.")
+    registry.register("git_status", LEVEL_READ_ONLY, git_status_tool, "Report git branch, status, and diff stat for an approved root.")
     registry.register("find_files", LEVEL_READ_ONLY, lambda a: _find_files(registry, a), "Search filenames and small UTF-8 text files.")
     registry.register("build_context_pack", LEVEL_CONFIRM_WRITE, lambda a: _build_pack(registry, config, a), "Write a Markdown context pack.", preview=lambda a: (p := _pack_params(registry, config, a)) and f"Write context pack to '{p[1]}' | Goal: {p[2]} | Sections: workspace files, git status, system status.")
+    registry.register("save_note", LEVEL_CONFIRM_WRITE, save_note, "Save a dated Markdown note under data/notes/.", preview=preview_note)
     registry.register("recall_memory", LEVEL_READ_ONLY, recall, "Search saved long-term memories.")
     registry.register("save_memory", LEVEL_CONFIRM_WRITE, save, "Save a long-term memory entry.", preview=preview_save)
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)

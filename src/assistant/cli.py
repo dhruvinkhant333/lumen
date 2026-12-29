@@ -38,7 +38,7 @@ def build_system_prompt(cfg: Config | None = None, *, lang: str | None = None) -
         "- Optional single leading tag (pick ONE only, never combine with |): [soft_smile], [happy], [super_happy], [shy], [warm_care], [sad], [pout], [angry], [annoyed], [surprised], [confused], [thinking], [smug], [sleepy], [deadpan], [wink] (never mention it).\n"
         "- Stay accurate to stated facts, dates, and names.\n"
         "Tools (raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
-        "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, "
+        "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, save_note {title, content}, "
         "recall_memory {query, limit}, save_memory {category, content}, delete_memory {id}, "
         "index_knowledge {path}, search_knowledge {query, limit}, open_app {app}, open_url {url}, "
         "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}.\n"
