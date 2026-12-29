@@ -410,7 +410,7 @@ class Milestone12ATests(unittest.TestCase):
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         # Extract #chat-form composer and #settings-assistant pane
         m_form = re.search(r'<form id="chat-form".*?</form>', html, re.DOTALL)
-        m_asst = re.search(r'<div id="settings-assistant".*?</div>\s*</div>\s*</aside>', html, re.DOTALL)
+        m_asst = re.search(r'<div id="settings-assistant".*?</div>\s*</div>\s*</div>\s*</div>\s*</div>', html, re.DOTALL)
         self.assertIsNotNone(m_form)
         self.assertIsNotNone(m_asst)
         form_html = m_form.group(0)

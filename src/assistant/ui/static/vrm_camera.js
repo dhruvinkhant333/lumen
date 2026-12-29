@@ -40,15 +40,10 @@ export function computeStageCenterX() {
     const r = chatPanel.getBoundingClientRect();
     if (r.width > 0 && r.left > vw * 0.4) rightEdge = Math.min(rightEdge, r.left);
   }
-  const drawer = document.getElementById("glass-drawer");
-  const rail = document.getElementById("left-rail");
-  if (drawer && !drawer.classList.contains("hidden")) {
-    const r = drawer.getBoundingClientRect();
-    if (r.width > 0 && r.right < rightEdge - 140) leftEdge = Math.max(leftEdge, r.right);
-  } else if (rail && !rail.classList.contains("hidden")) {
-    const r = rail.getBoundingClientRect();
-    if (r.width > 0 && r.right < rightEdge - 140) leftEdge = Math.max(leftEdge, r.right);
-  }
+  const monitor = document.getElementById("monitor-card");
+  if (!monitor || monitor.classList.contains("hidden")) return 0.5;
+  const r = monitor.getBoundingClientRect();
+  if (r.width > 0 && r.right < rightEdge - 140) leftEdge = Math.max(leftEdge, r.right);
   const midPx = (leftEdge + rightEdge) * 0.5;
   return clamp(midPx / vw, 0.34, 0.58);
 }

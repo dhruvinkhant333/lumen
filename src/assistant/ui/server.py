@@ -9,6 +9,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from assistant.actions.desktop import ReminderScheduler
+from assistant.actions.task_center import TaskCenter
 from assistant.config import Config, load_config
 from assistant.life.engine import LifeEngine
 from assistant.memory.store import MemoryStore
@@ -77,6 +78,12 @@ class UIBridge:
         self.session_id = self._initial_session_id()
         self.playback_gen = 0
         self.stop_speaking_event = threading.Event()
+        self.cancel_event = threading.Event()
+        self._active_streamer: Any = None
+        self._turn_active = False
+        self._grant_lock = threading.Lock()
+        self._session_allow: set[str] = set()
+        self._always_allow: set[str] = _data._load_always_allow(self)
         self.thinking_fillers: bool = bool(getattr(cfg, "voice_thinking_fillers", False))
         self._recent_filler_ids: list[int] = []
         self.life = LifeEngine(cfg)
@@ -85,6 +92,26 @@ class UIBridge:
         self._ensure_scenes_dir()
         self.scheduler = ReminderScheduler(cfg.memory_db_path, title="Aria Reminder")
         self.scheduler.start()
+        self.task_center = TaskCenter(cfg.memory_db_path, max_workers=2)
+
+    def begin_turn(self) -> int:
+        with self.lock:
+            self.playback_gen += 1
+            self.cancel_event.clear()
+            self.stop_speaking_event.clear()
+            self._turn_active = True
+            return self.playback_gen
+
+    def end_turn(self) -> None:
+        with self.lock:
+            self._turn_active = False
+
+    def set_active_streamer(self, streamer: Any) -> None:
+        with self.lock:
+            self._active_streamer = streamer
+            cancelled = self.cancel_event.is_set()
+        if cancelled and streamer is not None and hasattr(streamer, "cancel"):
+            streamer.cancel()
 
     def next_playback_gen(self) -> int:
         with self.lock:
@@ -94,7 +121,35 @@ class UIBridge:
 
     def is_playback_cancelled(self, gen: int) -> bool:
         with self.lock:
-            return self.stop_speaking_event.is_set() or self.playback_gen != gen
+            return self.cancel_event.is_set() or self.stop_speaking_event.is_set() or self.playback_gen != gen
+
+    def cancel_active_turn(self) -> dict[str, Any]:
+        from assistant.voice.audio import stop_active_playback
+        with self.lock:
+            was_active = bool(
+                self._turn_active
+                or self._active_streamer is not None
+                or self.pending is not None
+                or self.state in {"THINKING", "SPEAKING", "LISTENING", "EXECUTING", "WAITING_APPROVAL"}
+            )
+            self.cancel_event.set()
+            self.stop_speaking_event.set()
+            self.playback_gen += 1
+            streamer = self._active_streamer
+            self._active_streamer = None
+            self._turn_active = False
+            if self.pending is not None:
+                self.pending["decision"] = "deny"
+                self.pending["approved"] = False
+                self.pending["event"].set()
+            self.state = "IDLE"
+        if streamer is not None and hasattr(streamer, "cancel"):
+            streamer.cancel()
+        killed = stop_active_playback()
+        if (emit := getattr(self.tl, "emit", None)) is not None:
+            emit("mouth", {"level": 0.0})
+            emit("state", {"state": "IDLE"})
+        return {"ok": True, "cancelled": bool(was_active or killed > 0)}
 
     def interrupt_speaking(self) -> dict[str, Any]:
         from assistant.voice.audio import stop_active_playback
@@ -157,9 +212,9 @@ class UIBridge:
         with self.lock: self.state = new_state
         if (emit := getattr(self.tl, "emit", None)) is not None: emit("state", {"state": new_state})
 
-    def confirm(self, preview: str) -> bool:
+    def confirm(self, preview: str) -> bool | str:
         ev, req_id, tool = threading.Event(), secrets.token_urlsafe(8), str(getattr(self.tl, "tool", "confirm_write"))
-        entry: dict[str, Any] = {"id": req_id, "tool": tool, "summary": preview, "preview": preview, "event": ev, "approved": False}
+        entry: dict[str, Any] = {"id": req_id, "tool": tool, "summary": preview, "preview": preview, "event": ev, "approved": False, "decision": "deny"}
         with self.lock:
             prev_state = self.state
             self.pending = entry
@@ -169,16 +224,20 @@ class UIBridge:
             emit("confirm", {"id": req_id, "tool": tool, "summary": preview, "preview": preview})
         ev.wait(timeout=self.confirm_timeout_s)
         with self.lock:
-            approved = bool(entry["approved"])
+            decision = str(entry.get("decision") or ("once" if entry.get("approved") else "deny"))
             if self.pending is entry: self.pending = None
             if self.state == "WAITING_APPROVAL": self.state = prev_state
         if (emit := getattr(self.tl, "emit", None)) is not None: emit("state", {"state": prev_state})
-        return approved
+        return decision
 
-    def resolve_confirm(self, req_id: str, approved: bool) -> bool:
+    def resolve_confirm(self, req_id: str, approved_or_decision: bool | str) -> bool:
+        from assistant.permissions.registry import normalize_decision
+        dec = normalize_decision(approved_or_decision)
         with self.lock:
             if not self.pending or self.pending["id"] != req_id: return False
-            self.pending["approved"] = bool(approved); self.pending["event"].set()
+            self.pending["decision"] = dec
+            self.pending["approved"] = dec != "deny"
+            self.pending["event"].set()
             return True
 
     def _exec_tool(self, reg: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -244,6 +303,11 @@ class UIBridge:
     def kb_search(self, query: str, limit: int = 6): return _data.kb_search(self, query, limit)
     def get_capabilities(self): return _data.get_capabilities(self)
     def get_audit(self, limit: int = 20): return _data.get_audit(self, limit)
+    def _on_grant(self, tool: str, tier: str): return _data._on_permission_grant(self, tool, tier)
+    def get_permissions(self): return _data.get_permissions(self)
+    def revoke_permission(self, tool: str): return _data.revoke_permission(self, tool)
+    def list_jobs(self, limit: int = 20): return _data.list_jobs(self, limit)
+    def submit_job(self, kind: str): return _data.submit_job(self, kind)
 
     # --- Chat pipeline ---
     def _kb_hits(self, text: str, reg: Any): return _chat._kb_hits(self, text, reg)
@@ -270,6 +334,7 @@ class CompanionHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     def __init__(self, addr: tuple[str, int], bridge: UIBridge) -> None: self.bridge = bridge; super().__init__(addr, _Handler)
     def server_close(self) -> None:
+        self.bridge.task_center.shutdown(wait=False)
         self.bridge.scheduler.stop()
         try:
             from assistant.voice.providers.edge_provider import close_edge_loop
@@ -307,6 +372,12 @@ class _Handler(BaseHTTPRequestHandler):
             try: lim = int((qs.get("limit") or ["20"])[0])
             except ValueError: lim = 20
             self._json(200, bridge.get_audit(limit=lim)); return
+        if path == "/api/permissions": self._json(200, bridge.get_permissions()); return
+        if path == "/api/jobs":
+            qs = parse_qs(urlparse(self.path).query)
+            try: lim = int((qs.get("limit") or ["20"])[0])
+            except ValueError: lim = 20
+            self._json(200, bridge.list_jobs(limit=lim)); return
         if path == "/api/history": self._json(200, bridge.get_history()); return
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
         if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
@@ -389,7 +460,12 @@ class _Handler(BaseHTTPRequestHandler):
         path, bridge, n = urlparse(self.path).path, self.server.bridge, int(self.headers.get("Content-Length") or "0")  # type: ignore[attr-defined]
         try: body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
-        if path == "/api/confirm": ok = bridge.resolve_confirm(str(body.get("id") or ""), bool(body.get("approved"))); self._json(200 if ok else 404, {"ok": ok}); return
+        if path == "/api/confirm":
+            raw_dec = body["decision"] if isinstance(body.get("decision"), str) and body.get("decision").strip() else bool(body.get("approved"))
+            ok = bridge.resolve_confirm(str(body.get("id") or ""), raw_dec)
+            self._json(200 if ok else 404, {"ok": ok}); return
+        if path == "/api/permissions/revoke": c, d = bridge.revoke_permission(str(body.get("tool") or "")); self._json(c, d); return
+        if path == "/api/jobs": c, d = bridge.submit_job(str(body.get("kind") or "")); self._json(c, d); return
         if path == "/api/world/place": c, d = bridge.set_world_place(str(body.get("place") or ""), body.get("anchor")); self._json(c, d); return
         if path == "/api/worlds/mode": c, d = bridge.set_world_mode(str(body.get("place") or ""), str(body.get("render_mode") or body.get("mode") or "")); self._json(c, d); return
         if path == "/api/worlds/view3d": c, d = bridge.set_world_view_3d(body if isinstance(body, dict) else {}); self._json(c, d); return
@@ -414,6 +490,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/kb/roots": c, d = bridge.update_kb_roots(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/voice/start": c, d = bridge.voice_start(str(body.get("lang") or body.get("language") or "auto").lower()); self._json(c, d); return
         if path == "/api/voice/interrupt": self._json(200, bridge.interrupt_speaking()); return
+        if path == "/api/voice/cancel": self._json(200, bridge.cancel_active_turn()); return
         if path == "/api/voice/stop":
             rec = bridge.take_recording()
             if rec is None: self._json(409, {"error": "Not currently recording."}); return

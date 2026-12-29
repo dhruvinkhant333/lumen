@@ -916,3 +916,114 @@ def get_audit(self, limit: int = 20) -> dict[str, Any]:
     capped = max(1, min(int(limit), 100))
     reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
     return {"entries": reg.read_audit(limit=capped)}
+
+
+def _load_always_allow(self) -> set[str]:
+    cfg_path = self.cfg.data_dir / "companion.json"
+    if not cfg_path.is_file():
+        return set()
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    raw = (loaded.get("permissions") or {}).get("always_allow") if isinstance(loaded, dict) else None
+    if not isinstance(raw, list):
+        return set()
+    return {str(t).strip() for t in raw if isinstance(t, str) and t.strip()}
+
+
+def _persist_always_allow(self, tools: list[str]) -> None:
+    cfg_path = self.cfg.data_dir / "companion.json"
+    existing: dict[str, Any] = {}
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    existing.setdefault("permissions", {})["always_allow"] = sorted(set(tools))
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+
+def _on_permission_grant(self, tool: str, tier: str) -> None:
+    if tier != "always":
+        return
+    with self._grant_lock:
+        tools = sorted(self._always_allow)
+    try:
+        _persist_always_allow(self, tools)
+    except OSError:
+        pass
+
+
+def get_permissions(self) -> dict[str, Any]:
+    """Return active session and persisted always-allow tool grants."""
+    with self._grant_lock:
+        return {"ok": True, "session": sorted(self._session_allow), "always": sorted(self._always_allow)}
+
+
+def revoke_permission(self, tool: str) -> tuple[int, dict[str, Any]]:
+    """Revoke a session or always-allow grant for a tool name."""
+    name = str(tool or "").strip()
+    if not name:
+        return 400, {"ok": False, "error": "Tool name is required."}
+    had_always = False
+    revoked = False
+    with self._grant_lock:
+        if name in self._session_allow:
+            self._session_allow.discard(name)
+            revoked = True
+        if name in self._always_allow:
+            self._always_allow.discard(name)
+            had_always = True
+            revoked = True
+        session_list = sorted(self._session_allow)
+        always_list = sorted(self._always_allow)
+    if had_always:
+        try:
+            _persist_always_allow(self, always_list)
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Could not persist permissions: {exc}"}
+    return 200, {"ok": True, "revoked": revoked, "tool": name, "session": session_list, "always": always_list}
+
+
+def list_jobs(self, limit: int = 20) -> dict[str, Any]:
+    """Return recent/running background jobs from TaskCenter."""
+    return {"jobs": self.task_center.list_jobs(limit=limit)}
+
+
+def submit_job(self, kind: str) -> tuple[int, dict[str, Any]]:
+    """Submit a supported background job ('kb_reindex' or 'session_reflect')."""
+    from assistant.permissions.registry import DECISION_ALWAYS, DECISION_DENY, DECISION_SESSION, PermissionRegistry, normalize_decision
+    clean = str(kind or "").strip().lower()
+    if clean == "kb_reindex":
+        reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log, confirm_cb=self.confirm)
+        reg.attach_grants(self._session_allow, self._always_allow, on_grant=self._on_grant, lock=self._grant_lock)
+        tier = reg.is_granted("index_knowledge")
+        if tier is None:
+            prev_tool = getattr(self.tl, "tool", "confirm_write")
+            self.tl.tool = "index_knowledge"
+            try:
+                raw_dec = self.confirm("Re-index all approved knowledge roots in the background?")
+            finally:
+                self.tl.tool = prev_tool
+            dec = normalize_decision(raw_dec)
+            if dec == DECISION_DENY:
+                reg.log_audit("index_knowledge", "confirm_write", {"async": True}, "denied", "cancelled", "kb_reindex")
+                return 403, {"ok": False, "status": "denied", "error": "Confirmation denied."}
+            if dec in {DECISION_SESSION, DECISION_ALWAYS}:
+                reg.grant("index_knowledge", dec)
+                audit_dec = f"allowed_{dec}"
+            else:
+                audit_dec = "allowed_once"
+        else:
+            audit_dec = f"allowed_{tier}"
+        reg.log_audit("index_knowledge", "confirm_write", {"async": True}, audit_dec, "ok", "queued")
+        job = self.task_center.submit_kb_reindex(self.cfg.knowledge_db_path, self.cfg.knowledge_roots)
+        return 202, {"ok": True, "id": job["id"], "job": job}
+    if clean == "session_reflect":
+        job = self.task_center.submit_session_reflect(self.reflect_current_session)
+        return 202, {"ok": True, "id": job["id"], "job": job}
+    return 400, {"ok": False, "error": f"Unsupported job kind: {kind!r}. Use 'kb_reindex' or 'session_reflect'."}

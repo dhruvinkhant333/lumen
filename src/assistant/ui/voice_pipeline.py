@@ -126,6 +126,15 @@ class _LiveSpeaker:
     def _cancelled(self) -> bool:
         return self.bridge.is_playback_cancelled(self.gen)
 
+    def cancel(self) -> None:
+        """Drain pending queued sentences immediately so playback halts."""
+        while True:
+            try:
+                self._sent_q.get_nowait()
+            except queue.Empty:
+                break
+        self._sent_q.put(None)
+
     def _play_piper_fallback(self, sent: str) -> None:
         from assistant.voice.audio import play_pcm_stream, set_playback_stop_event
         from assistant.voice.tts import build_proportional_cues, pcm_duration_ms, synthesize_pcm
@@ -321,8 +330,11 @@ def _speak_reply_sse(
             return
         prov = resolve_tts_provider(voice_cfg, active_lang)
         if prov == "kokoro":
+            if self.cancel_event.is_set():
+                return
             from assistant.voice.providers import kokoro_provider as _kp
             gen = self.next_playback_gen()
+            ks_holder: Any = None
             try:
                 if _kp.stream_kokoro_to_pwcat.__module__.endswith("kokoro_provider"):
                     def _emit_seg_sse(meta: dict[str, Any]) -> None:
@@ -337,6 +349,9 @@ def _speak_reply_sse(
                         stop_check=lambda: self.is_playback_cancelled(gen),
                         on_audio_start=_emit_audio_start, on_segment=_emit_seg_sse, on_amplitude=_emit_mouth,
                     )
+                    ks_holder = ks
+                    if hasattr(self, "set_active_streamer"):
+                        self.set_active_streamer(ks)
                     ks.feed(reply)
                     ks.finish()
                     out_k = ks.wait()
@@ -349,12 +364,17 @@ def _speak_reply_sse(
                 fam_k = float(out_k.get("first_audio_ms") or 0.0) if isinstance(out_k, dict) else 0.0
                 print(f"[TTS] lang={active_lang} provider=kokoro voice={voice_cfg.voice_kokoro_voice} first_audio={fam_k:.0f}ms reply_len={len(reply)}", flush=True)
                 print(f"[TURN] provider=kokoro router={router_ms:.0f}ms llm={llm_ms:.0f}ms tts_first={fam_k:.0f}ms total_to_audio={router_ms + llm_ms + fam_k:.0f}ms", flush=True)
-                if not audio_sent:
+                if not audio_sent and not self.is_playback_cancelled(gen):
                     _emit_audio_start()
                 return
             except Exception as exc:
+                if self.is_playback_cancelled(gen):
+                    return
                 print(f"[TTS fallback] kokoro failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
                 prov = "edge"
+            finally:
+                if ks_holder is not None and hasattr(self, "set_active_streamer"):
+                    self.set_active_streamer(None)
         if prov == "edge" and not use_prep:
             import inspect
             from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
@@ -474,7 +494,10 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
     from assistant.voice.stt import transcribe_wav
     memory, sid = MemoryStore(self.cfg.memory_db_path), self._current_session_id()
     self.tl.emit = emit
+    if hasattr(self, "begin_turn"):
+        self.begin_turn()
     cleaned, reply = "", ""
+    v_cancelled = False
     voice_vibe_name = ""
     voice_reply_lang = "en"
     turn_start_ms = time.monotonic() * 1000.0
@@ -824,11 +847,15 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                     on_audio_start=_v_pipe_start, on_segment=_v_pipe_seg,
                     on_amplitude=_emit_mouth, pre_wait=_wait_filler, t0=t_lv,
                 )
+                if hasattr(self, "set_active_streamer"):
+                    self.set_active_streamer(v_pipe)
             elif not skip_tts and not is_edge_batch:
                 live_speaker = _LiveSpeaker(
                     self, use_prep, lang="en", voice_cfg=voice_cfg,
                     on_audio_start=on_audio, on_mouth=_emit_mouth, pre_wait=_wait_filler,
                 )
+                if hasattr(self, "set_active_streamer"):
+                    self.set_active_streamer(live_speaker)
             expr_emitted_v = False
             if is_showcase_v:
                 expr_emitted_v = True
@@ -894,7 +921,7 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 if state != "stream" and reply and not (is_edge_batch and live_speaker is None):
                     emit("token", {"text": reply})
                     if live_speaker: live_speaker.feed(reply)
-        if reply:
+        if reply and not (hasattr(self, "cancel_event") and self.cancel_event.is_set()):
             memory.add_chat_message(sid, "user", cleaned, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
             self._maybe_emit_hint(memory, cleaned, emit)
             try:
@@ -908,27 +935,33 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                             v_pipe.feed_sentence(reply)
                         v_pipe.finish()
                         out_vp = v_pipe.wait()
-                        if not v_pipe_audio_sent:
+                        if self.is_playback_cancelled(v_gen):
+                            v_cancelled = True
+                        elif not v_pipe_audio_sent:
                             raise RuntimeError("Kokoro streamer produced no audio")
-                        audio_sent = True
-                        print(
-                            f"[TURN] provider=kokoro router={v_router_ms:.0f}ms ttft={max(0.0, v_ttft_ms):.0f}ms "
-                            f"llm_s1={out_vp['llm_s1_ms']:.0f}ms llm_total={v_llm_ms:.0f}ms "
-                            f"tts_s1={out_vp['tts_s1_ms']:.0f}ms total_to_audio={v_router_ms + out_vp['first_audio_ms']:.0f}ms",
-                            flush=True,
-                        )
-                    except Exception as exc:
-                        print(f"[TTS fallback] kokoro pipe failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
-                        if v_pipe_audio_sent:
-                            audio_sent = True
                         else:
-                            from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
-                            rate_v, pitch_v = prosody_for_expression(voice_turn_expr, fallback_rate=voice_cfg.voice_rate)
-                            fb_vc = _cfg_with(voice_cfg, voice_provider="edge")
-                            _wait_filler()
-                            fa, _timings = stream_edge_chunks_to_pwcat(reply, fb_vc, stop_check=lambda: self.is_playback_cancelled(v_gen), on_audio_start=_emit_audio_start, on_mouth=_emit_mouth, rate=rate_v, pitch=pitch_v)
-                            if not audio_sent: _emit_audio_start()
-                            print(f"[TURN] provider=edge router={v_router_ms:.0f}ms llm={v_llm_ms:.0f}ms tts_first={max(0.0, fa):.0f}ms total_to_audio={v_router_ms + v_llm_ms + max(0.0, fa):.0f}ms", flush=True)
+                            audio_sent = True
+                            print(
+                                f"[TURN] provider=kokoro router={v_router_ms:.0f}ms ttft={max(0.0, v_ttft_ms):.0f}ms "
+                                f"llm_s1={out_vp['llm_s1_ms']:.0f}ms llm_total={v_llm_ms:.0f}ms "
+                                f"tts_s1={out_vp['tts_s1_ms']:.0f}ms total_to_audio={v_router_ms + out_vp['first_audio_ms']:.0f}ms",
+                                flush=True,
+                            )
+                    except Exception as exc:
+                        if self.is_playback_cancelled(v_gen):
+                            v_cancelled = True
+                        else:
+                            print(f"[TTS fallback] kokoro pipe failed ({type(exc).__name__}: {exc}); falling back to edge", file=sys.stderr, flush=True)
+                            if v_pipe_audio_sent:
+                                audio_sent = True
+                            else:
+                                from assistant.voice.providers.edge_provider import prosody_for_expression, stream_edge_chunks_to_pwcat
+                                rate_v, pitch_v = prosody_for_expression(voice_turn_expr, fallback_rate=voice_cfg.voice_rate)
+                                fb_vc = _cfg_with(voice_cfg, voice_provider="edge")
+                                _wait_filler()
+                                fa, _timings = stream_edge_chunks_to_pwcat(reply, fb_vc, stop_check=lambda: self.is_playback_cancelled(v_gen), on_audio_start=_emit_audio_start, on_mouth=_emit_mouth, rate=rate_v, pitch=pitch_v)
+                                if not audio_sent and not self.is_playback_cancelled(v_gen): _emit_audio_start()
+                                print(f"[TURN] provider=edge router={v_router_ms:.0f}ms llm={v_llm_ms:.0f}ms tts_first={max(0.0, fa):.0f}ms total_to_audio={v_router_ms + v_llm_ms + max(0.0, fa):.0f}ms", flush=True)
                 elif is_edge_batch and live_speaker is None:
                     gen = self.playback_gen if filler_thread is not None else self.next_playback_gen()
                     t0 = time.monotonic()
@@ -1014,12 +1047,23 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             _emit_mouth(0.0)
         self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": None}
     except Exception as exc:
-        self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": str(exc)}
-        emit("error", {"message": str(exc)})
+        if hasattr(self, "cancel_event") and self.cancel_event.is_set():
+            v_cancelled = True
+            _emit_mouth(0.0)
+        else:
+            self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": str(exc)}
+            emit("error", {"message": str(exc)})
     finally:
+        if hasattr(self, "set_active_streamer"):
+            self.set_active_streamer(None)
+        if hasattr(self, "end_turn"):
+            self.end_turn()
         wav_path.unlink(missing_ok=True)
         memory.close()
         if not (self.stop_speaking_event.is_set() and self.state == "LISTENING"):
             self.set_state("IDLE")
         self.tl.emit = None
-        emit("done", {"reply": reply, "transcript": cleaned, "lang": voice_reply_lang, "vibe": voice_vibe_name})
+        done_v: dict[str, Any] = {"reply": reply, "transcript": cleaned, "lang": voice_reply_lang, "vibe": voice_vibe_name}
+        if v_cancelled or (hasattr(self, "cancel_event") and self.cancel_event.is_set()):
+            done_v["cancelled"] = True
+        emit("done", done_v)

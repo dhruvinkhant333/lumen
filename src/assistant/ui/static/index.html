@@ -97,339 +97,321 @@
       <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
       <span id="life-subtitle" class="stage-badge" title="Stage mode">Portrait</span>
       <span id="entity-quick-bar" class="entity-quick-bar hidden" aria-label="Switch companion"></span>
-      <button type="button" id="health-pill" class="health-pill mono" title="System health loading...">Health…</button>
+      <button type="button" id="health-pill" class="health-pill mono" title="Toggle system monitor" aria-expanded="true" aria-controls="monitor-card">Health…</button>
       <span class="hud-sep" aria-hidden="true"></span>
+      <button type="button" id="hub-open-btn" class="top-pill-btn hub-btn" title="Open Hub (Ctrl+K)" aria-label="Open Hub" aria-haspopup="dialog" aria-expanded="false" aria-controls="hub-modal">Hub</button>
       <button type="button" id="new-chat-btn" class="top-pill-btn">New Chat</button>
       <button type="button" id="clean-view-btn" class="top-pill-btn" title="Hide side panels for unobstructed view">Clean View</button>
     </header>
 
-    <!-- Zone B: Left Collapsible Glass Rail (52px icon strip) -->
-    <nav id="left-rail" class="left-rail glass-panel liquid-glass" aria-label="Tool rail">
-      <button type="button" class="rail-btn active" data-drawer-tab="monitor" title="Monitor" aria-label="Monitor">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 12h4l3-7 4 14 3-7h4"></path>
-        </svg>
-      </button>
-      <button type="button" class="rail-btn" data-drawer-tab="knowledge" title="Knowledge" aria-label="Knowledge">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-        </svg>
-      </button>
-      <button type="button" class="rail-btn" data-drawer-tab="memory" title="Memory" aria-label="Memory">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.54"></path>
-          <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.54"></path>
-        </svg>
-      </button>
-      <button type="button" class="rail-btn" data-drawer-tab="reminders" title="Reminders" aria-label="Reminders">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
-          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-        </svg>
-        <span id="rem-badge" class="rail-badge hidden">0</span>
-      </button>
-      <button type="button" class="rail-btn" data-drawer-tab="learned" title="Learned" aria-label="Learned">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2z"></path>
-          <line x1="9" y1="21" x2="15" y2="21"></line>
-        </svg>
-      </button>
-      <button type="button" class="rail-btn" data-drawer-tab="audit" title="Audit" aria-label="Audit">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-          <path d="m9 12 2 2 4-4"></path>
-        </svg>
-      </button>
-      <span class="rail-spacer" aria-hidden="true"></span>
-      <button type="button" class="rail-btn" data-drawer-tab="settings" title="Settings (Glass, Worlds, Assistant)" aria-label="Settings">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
-    </nav>
-
-    <!-- Zone B: Floating Left Glass Card beside icon rail (max 265px) -->
-    <aside id="glass-drawer" class="glass-drawer glass-panel liquid-glass" aria-label="Side drawer">
-      <div class="drawer-head">
-        <span id="drawer-title" class="drawer-title">System Monitor</span>
-        <div class="panel-actions">
-          <button type="button" id="mem-add-toggle" class="icon-btn hidden" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
-          <button type="button" id="mem-refresh" class="icon-btn hidden" title="Refresh memories" aria-label="Refresh memories">↻</button>
-          <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect</button>
-          <button type="button" id="rem-refresh" class="icon-btn hidden" title="Refresh reminders" aria-label="Refresh reminders">↻</button>
-          <button type="button" id="kb-refresh" class="icon-btn hidden" title="Refresh knowledge roots" aria-label="Refresh knowledge roots">↻</button>
-          <button type="button" id="audit-refresh" class="icon-btn hidden" title="Refresh audit log" aria-label="Refresh audit log">↻</button>
-          <button type="button" id="drawer-close" class="icon-btn" title="Collapse panel" aria-label="Collapse panel">×</button>
-        </div>
+    <!-- Zone B: Compact Floating System Monitor Glass Tile (top-left) -->
+    <aside id="monitor-card" class="monitor-tile glass-panel liquid-glass" aria-label="System monitor">
+      <div class="monitor-tile-head">
+        <span class="monitor-tile-title">System Monitor</span>
+        <button type="button" id="monitor-close" class="icon-btn" title="Hide monitor" aria-label="Hide monitor">×</button>
       </div>
-
-      <!-- Default Tab: System Monitor Glass Tile -->
-      <div id="tab-monitor" class="drawer-body">
-        <div id="monitor-card" class="monitor-card"></div>
-      </div>
-
-      <!-- Tab: Memory -->
-      <div id="tab-memory" class="drawer-body hidden">
-        <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
-          <select id="mem-add-cat" aria-label="Memory category">
-            <option value="preferences">preferences</option>
-            <option value="study">study</option>
-            <option value="project">project</option>
-            <option value="decisions">decisions</option>
-            <option value="history">history</option>
-            <option value="tasks">tasks</option>
-          </select>
-          <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
-          <button type="submit" class="mem-save-btn">Save</button>
-        </form>
-        <div class="mem-filter-bar">
-          <input id="mem-search-input" type="search" placeholder="Filter memories..." aria-label="Search memories" />
-          <select id="mem-filter-cat" class="glass-select" aria-label="Filter memory category">
-            <option value="all">All</option>
-            <option value="preferences">preferences</option>
-            <option value="project">project</option>
-            <option value="study">study</option>
-            <option value="decisions">decisions</option>
-            <option value="history">history</option>
-            <option value="tasks">tasks</option>
-          </select>
-        </div>
-        <div id="memory-list" class="scroll-list">
-          <div class="empty-note">No saved memories yet.</div>
-        </div>
-      </div>
-
-      <!-- Tab: Learned -->
-      <div id="tab-learned" class="drawer-body hidden">
-        <div id="reflect-status" class="reflect-status hidden"></div>
-        <div id="learned-list" class="scroll-list">
-          <div class="empty-note">No learned lessons yet.</div>
-        </div>
-      </div>
-
-      <!-- Tab: Reminders -->
-      <div id="tab-reminders" class="drawer-body hidden">
-        <div id="reminder-list" class="scroll-list">
-          <div class="empty-note">No pending reminders.</div>
-        </div>
-      </div>
-
-      <!-- Tab: Knowledge & Folders -->
-      <div id="tab-knowledge" class="drawer-body hidden">
-        <div class="kb-status-row">
-          <span id="kb-pdf-badge" class="tag-chip mono">PDF: Off</span>
-          <span id="kb-meta" class="kb-meta mono">0 entries</span>
-          <button type="button" id="kb-reindex-btn" class="hud-btn accent-btn">Re-index</button>
-        </div>
-        <form id="kb-add-form" class="kb-add-form" autocomplete="off">
-          <input id="kb-add-input" type="text" placeholder="Add folder path..." aria-label="Add knowledge folder path" />
-          <button type="submit" class="mem-save-btn">Add</button>
-        </form>
-        <div id="kb-add-error" class="apps-error hidden" role="alert"></div>
-        <div class="kb-search-wrap">
-          <input id="kb-search-input" type="search" placeholder="Search files &amp; PDFs..." aria-label="Search knowledge base" />
-          <span id="kb-search-status" class="kb-meta mono"></span>
-        </div>
-        <div class="scroll-list">
-          <div class="group-label">Approved Folders</div>
-          <div id="kb-roots-list" class="kb-stack"></div>
-          <div class="group-label">Search Results</div>
-          <div id="kb-search-list" class="kb-stack"></div>
-        </div>
-      </div>
-
-      <!-- Tab: Audit Log -->
-      <div id="tab-audit" class="drawer-body hidden">
-        <div id="audit-list" class="scroll-list">
-          <div class="empty-note">No audit entries yet.</div>
-        </div>
-      </div>
-
-      <!-- Tab: Unified Settings (Glass / Worlds / Assistant) -->
-      <div id="tab-settings" class="drawer-body hidden">
-        <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
-          <button type="button" class="mini-seg active" data-settings-sub="glass">Glass</button>
-          <button type="button" class="mini-seg hidden" data-settings-sub="worlds">Worlds</button>
-          <button type="button" class="mini-seg" data-settings-sub="assistant">Assistant</button>
-        </div>
-
-        <div id="settings-glass" class="settings-pane">
-          <div class="settings-row">
-            <span>Theme</span>
-            <div class="pill-group" role="group" aria-label="Theme">
-              <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
-              <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
-            </div>
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="glass-opacity-range">Panel Opacity</label>
-              <span id="glass-opacity-val" class="slider-val mono">36%</span>
-            </div>
-            <input id="glass-opacity-range" class="glass-range" type="range" min="0" max="85" step="1" value="36" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="glass-blur-range">Glass Blur</label>
-              <span id="glass-blur-val" class="slider-val mono">18px</span>
-            </div>
-            <input id="glass-blur-range" class="glass-range" type="range" min="0" max="28" step="1" value="18" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="bubble-opacity-range">Message Opacity</label>
-              <span id="bubble-opacity-val" class="slider-val mono">56%</span>
-            </div>
-            <input id="bubble-opacity-range" class="glass-range" type="range" min="20" max="90" step="1" value="56" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-head">
-              <label for="text-opacity-range">Text Opacity</label>
-              <span id="text-opacity-val" class="slider-val mono">100%</span>
-            </div>
-            <input id="text-opacity-range" class="glass-range" type="range" min="40" max="100" step="1" value="100" />
-          </div>
-          <button type="button" id="glass-reset-btn" class="hud-btn glass-reset-btn">Reset</button>
-        </div>
-
-        <div id="settings-worlds" class="settings-pane hidden">
-          <div id="worlds-level-switch" class="worlds-level">
-            <div class="settings-row">
-              <span>Stage</span>
-              <div class="pill-group" role="group" aria-label="Stage mode">
-                <button type="button" class="mini-seg active" data-stage-mode="portrait">Portrait Focus</button>
-                <button type="button" class="mini-seg" data-stage-mode="world">Worlds (2D/3D)</button>
-              </div>
-            </div>
-            <div id="worlds-controls-wrap" class="worlds-level hidden">
-              <label class="toggle-row">
-                <span>Auto Routine</span>
-                <input id="world-auto-toggle" type="checkbox" checked />
-              </label>
-              <label id="world-3d-row" class="toggle-row">
-                <span>3D Room</span>
-                <input id="world-3d-toggle" type="checkbox" checked />
-              </label>
-              <div id="world-glb-badge" class="tag-chip mono hidden">3D Model (scene.glb)</div>
-              <div class="settings-section-label">Places</div>
-              <div id="world-places-grid" class="settings-chips"></div>
-              <button type="button" id="world-edit-open" class="row-nav-btn">
-                <span>Edit Scene</span>
-                <span aria-hidden="true">▸</span>
-              </button>
-            </div>
-          </div>
-
-          <div id="worlds-level-edit" class="worlds-level hidden">
-            <button type="button" id="world-edit-back" class="drawer-back-btn">← Back</button>
-            <div id="world-edit-title" class="settings-section-label">Edit Scene</div>
-            <p id="world-desc" class="glass-settings-note"></p>
-            <div class="settings-chips">
-              <button type="button" id="world-pin-btn" class="hud-btn accent-btn">Pin Object</button>
-              <button type="button" id="world-scan-btn" class="hud-btn">Auto-Detect</button>
-            </div>
-            <div id="world-3d-calib" class="worlds-level hidden">
-              <div class="settings-section-label">Adjust 3D View</div>
-              <p class="glass-settings-note">Click ground to walk · Drag to orbit · Scroll to zoom</p>
-              <div class="settings-chips">
-                <button type="button" id="world-view3d-save" class="hud-btn accent-btn">Save 3D View</button>
-                <button type="button" id="world-view3d-reset" class="hud-btn">Reset View</button>
-              </div>
-              <details class="kb-details">
-                <summary>Optional Floor Fine-Tune</summary>
-                <div class="slider-row">
-                  <div class="slider-head">
-                    <label for="world-floor-range">Floor Offset</label>
-                    <span id="world-floor-val" class="slider-val mono">0.00</span>
-                  </div>
-                  <input id="world-floor-range" class="glass-range" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
-                </div>
-              </details>
-            </div>
-            <p id="world-scan-note" class="glass-settings-note hidden"></p>
-            <div class="settings-section-label">Objects</div>
-            <div id="world-anchors-grid" class="settings-chips"></div>
-            <label class="toggle-row">
-              <span>My scenes folders only</span>
-              <input id="world-folders-only-toggle" type="checkbox" />
-            </label>
-            <div class="settings-chips">
-              <button type="button" id="world-hide-btn" class="hud-btn">Hide this place</button>
-              <button type="button" id="world-restore-btn" class="hud-btn hidden">Restore Built-ins</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="settings-assistant" class="settings-pane hidden">
-          <button type="button" id="entities-manage-btn" class="summary-card-btn">
-            <div>
-              <div class="summary-card-title">Companions</div>
-              <div id="entities-summary-names" class="summary-card-sub">Aria · Paladin · Mochi</div>
-            </div>
-            <span class="summary-card-arrow">Manage ▸</span>
-          </button>
-          <button type="button" id="apps-manage-btn" class="summary-card-btn">
-            <div>
-              <div class="summary-card-title">App Permissions</div>
-              <div id="apps-summary-counts" class="summary-card-sub mono">Loading...</div>
-            </div>
-            <span class="summary-card-arrow">Manage ▸</span>
-          </button>
-          <div class="settings-row">
-            <span>Thinking Mode</span>
-            <div class="pill-group" role="group" aria-label="Think mode">
-              <button type="button" class="mini-seg active" data-think="auto">Auto</button>
-              <button type="button" class="mini-seg" data-think="on">On</button>
-              <button type="button" class="mini-seg" data-think="off">Off</button>
-            </div>
-          </div>
-          <div class="settings-row">
-            <span>Voice Engine</span>
-            <select id="voice-provider-select" class="glass-select" aria-label="Voice Engine">
-              <option value="kokoro">Kokoro (Local CPU)</option>
-              <option value="auto">Auto (Kokoro / Edge fallback)</option>
-              <option value="edge">Edge (Online)</option>
-              <option value="piper">Piper (Offline)</option>
-            </select>
-          </div>
-          <div class="settings-row">
-            <span>Kokoro Voice</span>
-            <select id="kokoro-voice-select" class="glass-select" aria-label="Kokoro Voice">
-              <option value="af_heart">af_heart (softest)</option>
-              <option value="af_bella">af_bella</option>
-              <option value="af_sky">af_sky</option>
-              <option value="af_nova">af_nova</option>
-            </select>
-          </div>
-          <div class="settings-row">
-            <span>STT Model</span>
-            <select id="stt-model-select" class="glass-select" aria-label="STT Model">
-              <option value="small.en">small.en (Accurate ~1.2s)</option>
-              <option value="base.en">base.en (Fast ~0.5s)</option>
-            </select>
-          </div>
-          <label class="toggle-row">
-            <span>Voice-Synced Text</span>
-            <input id="voice-sync-toggle" type="checkbox" checked />
-          </label>
-          <label class="toggle-row">
-            <span>Thinking Fillers</span>
-            <input id="thinking-fillers-toggle" type="checkbox" />
-          </label>
-          <div class="settings-section-label">Active Setup</div>
-          <div class="info-kv mono">
-            <span class="info-k">Persona</span><span id="info-persona" class="info-v">Aria</span>
-            <span class="info-k">Model</span><span id="info-model" class="info-v">—</span>
-            <span class="info-k">KB</span><span id="info-kb" class="info-v">—</span>
-            <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
-            <span class="info-k">STT</span><span id="info-stt" class="info-v">—</span>
-          </div>
-          <button type="button" id="reindex-btn" class="hud-btn" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
-        </div>
-      </div>
+      <div id="monitor-body" class="monitor-card"></div>
     </aside>
+
+    <!-- Centered Spacious Glass Hub Modal (Ctrl+K) -->
+    <div id="hub-modal-backdrop" class="hub-backdrop hidden" role="presentation">
+      <div id="hub-modal" class="hub-modal glass-panel liquid-glass hidden" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+        <div class="hub-head">
+          <div class="hub-head-left">
+            <span id="drawer-title" class="drawer-title hub-title">Knowledge &amp; Folders</span>
+            <span class="hub-kbd mono" aria-hidden="true">Ctrl+K</span>
+          </div>
+          <div class="panel-actions hub-actions">
+            <button type="button" id="mem-add-toggle" class="icon-btn hidden" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
+            <button type="button" id="mem-refresh" class="icon-btn hidden" title="Refresh memories" aria-label="Refresh memories">↻</button>
+            <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect</button>
+            <button type="button" id="rem-refresh" class="icon-btn hidden" title="Refresh reminders" aria-label="Refresh reminders">↻</button>
+            <button type="button" id="kb-refresh" class="icon-btn hidden" title="Refresh knowledge roots" aria-label="Refresh knowledge roots">↻</button>
+            <button type="button" id="audit-refresh" class="icon-btn hidden" title="Refresh audit log" aria-label="Refresh audit log">↻</button>
+            <button type="button" id="hub-close" class="icon-btn" title="Close Hub (Esc)" aria-label="Close Hub">×</button>
+          </div>
+        </div>
+
+        <nav class="hub-tabs" role="tablist" aria-label="Hub sections">
+          <button type="button" class="hub-tab active" role="tab" aria-selected="true" data-drawer-tab="knowledge">Knowledge</button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-drawer-tab="memory">Memory</button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-drawer-tab="reminders">Reminders<span id="rem-badge" class="count-badge hidden">0</span></button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-drawer-tab="audit">Audit</button>
+          <button type="button" class="hub-tab" role="tab" aria-selected="false" data-drawer-tab="settings">Settings</button>
+        </nav>
+
+        <div class="hub-body">
+          <!-- Tab: Knowledge & Folders -->
+          <div id="tab-knowledge" class="drawer-body">
+            <div class="kb-status-row">
+              <span id="kb-pdf-badge" class="tag-chip mono">PDF: Off</span>
+              <span id="kb-meta" class="kb-meta mono">0 entries</span>
+              <button type="button" id="kb-reindex-btn" class="hud-btn accent-btn">Re-index</button>
+            </div>
+            <div class="kb-controls-grid">
+              <form id="kb-add-form" class="kb-add-form" autocomplete="off">
+                <input id="kb-add-input" type="text" placeholder="Add folder path..." aria-label="Add knowledge folder path" />
+                <button type="submit" class="mem-save-btn">Add</button>
+              </form>
+              <div class="kb-search-wrap">
+                <input id="kb-search-input" type="search" placeholder="Search files &amp; PDFs..." aria-label="Search knowledge base" />
+                <span id="kb-search-status" class="kb-meta mono"></span>
+              </div>
+            </div>
+            <div id="kb-add-error" class="apps-error hidden" role="alert"></div>
+            <div class="scroll-list hub-scroll">
+              <div class="group-label">Approved Folders</div>
+              <div id="kb-roots-list" class="hub-grid-2 kb-stack"></div>
+              <div class="group-label">Search Results</div>
+              <div id="kb-search-list" class="hub-grid-2 kb-stack"></div>
+            </div>
+          </div>
+
+          <!-- Tab: Memory (Saved Memories / Learned & Episodes) -->
+          <div id="tab-memory" class="drawer-body hidden">
+            <div class="mem-subtabs-bar">
+              <div class="pill-group" role="tablist" aria-label="Memory views">
+                <button type="button" class="mini-seg active" role="tab" aria-selected="true" data-mem-sub="saved">Saved Memories</button>
+                <button type="button" class="mini-seg" role="tab" aria-selected="false" data-mem-sub="learned">Learned &amp; Episodes</button>
+              </div>
+            </div>
+            <div id="mem-saved-pane" class="mem-sub-pane">
+              <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
+                <select id="mem-add-cat" aria-label="Memory category">
+                  <option value="preferences">preferences</option>
+                  <option value="study">study</option>
+                  <option value="project">project</option>
+                  <option value="decisions">decisions</option>
+                  <option value="history">history</option>
+                  <option value="tasks">tasks</option>
+                </select>
+                <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
+                <button type="submit" class="mem-save-btn">Save</button>
+              </form>
+              <div class="mem-filter-bar">
+                <input id="mem-search-input" type="search" placeholder="Filter memories..." aria-label="Search memories" />
+                <select id="mem-filter-cat" class="glass-select" aria-label="Filter memory category">
+                  <option value="all">All</option>
+                  <option value="preferences">preferences</option>
+                  <option value="project">project</option>
+                  <option value="study">study</option>
+                  <option value="decisions">decisions</option>
+                  <option value="history">history</option>
+                  <option value="tasks">tasks</option>
+                </select>
+              </div>
+              <div id="memory-list" class="scroll-list hub-scroll mem-grid-wrap">
+                <div class="empty-note">No saved memories yet.</div>
+              </div>
+            </div>
+            <div id="tab-learned" class="mem-sub-pane hidden">
+              <div id="reflect-status" class="reflect-status hidden"></div>
+              <div id="learned-list" class="scroll-list hub-scroll hub-grid-2">
+                <div class="empty-note">No learned lessons yet.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab: Reminders -->
+          <div id="tab-reminders" class="drawer-body hidden">
+            <div id="reminder-list" class="scroll-list hub-scroll hub-grid-2">
+              <div class="empty-note">No pending reminders.</div>
+            </div>
+          </div>
+
+          <!-- Tab: Audit Log -->
+          <div id="tab-audit" class="drawer-body hidden">
+            <div id="perm-grants-banner" class="grants-banner hidden" aria-label="Active tool grants"></div>
+            <div id="audit-list" class="scroll-list hub-scroll hub-grid-2">
+              <div class="empty-note">No audit entries yet.</div>
+            </div>
+          </div>
+
+          <!-- Tab: Unified Settings (Glass / Worlds / Assistant) -->
+          <div id="tab-settings" class="drawer-body hidden">
+            <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
+              <button type="button" class="mini-seg active" data-settings-sub="glass">Glass</button>
+              <button type="button" class="mini-seg hidden" data-settings-sub="worlds">Worlds</button>
+              <button type="button" class="mini-seg" data-settings-sub="assistant">Assistant</button>
+            </div>
+
+            <div id="settings-glass" class="settings-pane hub-settings-grid">
+              <div class="settings-row hub-span-full">
+                <span>Theme</span>
+                <div class="pill-group" role="group" aria-label="Theme">
+                  <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
+                  <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
+                </div>
+              </div>
+              <div class="slider-row settings-card">
+                <div class="slider-head">
+                  <label for="glass-opacity-range">Panel Opacity</label>
+                  <span id="glass-opacity-val" class="slider-val mono">36%</span>
+                </div>
+                <input id="glass-opacity-range" class="glass-range" type="range" min="0" max="85" step="1" value="36" />
+              </div>
+              <div class="slider-row settings-card">
+                <div class="slider-head">
+                  <label for="glass-blur-range">Glass Blur</label>
+                  <span id="glass-blur-val" class="slider-val mono">18px</span>
+                </div>
+                <input id="glass-blur-range" class="glass-range" type="range" min="0" max="28" step="1" value="18" />
+              </div>
+              <div class="slider-row settings-card">
+                <div class="slider-head">
+                  <label for="bubble-opacity-range">Message Opacity</label>
+                  <span id="bubble-opacity-val" class="slider-val mono">56%</span>
+                </div>
+                <input id="bubble-opacity-range" class="glass-range" type="range" min="20" max="90" step="1" value="56" />
+              </div>
+              <div class="slider-row settings-card">
+                <div class="slider-head">
+                  <label for="text-opacity-range">Text Opacity</label>
+                  <span id="text-opacity-val" class="slider-val mono">100%</span>
+                </div>
+                <input id="text-opacity-range" class="glass-range" type="range" min="40" max="100" step="1" value="100" />
+              </div>
+              <button type="button" id="glass-reset-btn" class="hud-btn glass-reset-btn hub-span-full">Reset</button>
+            </div>
+
+            <div id="settings-worlds" class="settings-pane hidden">
+              <div id="worlds-level-switch" class="worlds-level">
+                <div class="settings-row">
+                  <span>Stage</span>
+                  <div class="pill-group" role="group" aria-label="Stage mode">
+                    <button type="button" class="mini-seg active" data-stage-mode="portrait">Portrait Focus</button>
+                    <button type="button" class="mini-seg" data-stage-mode="world">Worlds (2D/3D)</button>
+                  </div>
+                </div>
+                <div id="worlds-controls-wrap" class="worlds-level hidden">
+                  <label class="toggle-row">
+                    <span>Auto Routine</span>
+                    <input id="world-auto-toggle" type="checkbox" checked />
+                  </label>
+                  <label id="world-3d-row" class="toggle-row">
+                    <span>3D Room</span>
+                    <input id="world-3d-toggle" type="checkbox" checked />
+                  </label>
+                  <div id="world-glb-badge" class="tag-chip mono hidden">3D Model (scene.glb)</div>
+                  <div class="settings-section-label">Places</div>
+                  <div id="world-places-grid" class="settings-chips"></div>
+                  <button type="button" id="world-edit-open" class="row-nav-btn">
+                    <span>Edit Scene</span>
+                    <span aria-hidden="true">▸</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="worlds-level-edit" class="worlds-level hidden">
+                <button type="button" id="world-edit-back" class="drawer-back-btn">← Back</button>
+                <div id="world-edit-title" class="settings-section-label">Edit Scene</div>
+                <p id="world-desc" class="glass-settings-note"></p>
+                <div class="settings-chips">
+                  <button type="button" id="world-pin-btn" class="hud-btn accent-btn">Pin Object</button>
+                  <button type="button" id="world-scan-btn" class="hud-btn">Auto-Detect</button>
+                </div>
+                <div id="world-3d-calib" class="worlds-level hidden">
+                  <div class="settings-section-label">Adjust 3D View</div>
+                  <p class="glass-settings-note">Click ground to walk · Drag to orbit · Scroll to zoom</p>
+                  <div class="settings-chips">
+                    <button type="button" id="world-view3d-save" class="hud-btn accent-btn">Save 3D View</button>
+                    <button type="button" id="world-view3d-reset" class="hud-btn">Reset View</button>
+                  </div>
+                  <details class="kb-details">
+                    <summary>Optional Floor Fine-Tune</summary>
+                    <div class="slider-row">
+                      <div class="slider-head">
+                        <label for="world-floor-range">Floor Offset</label>
+                        <span id="world-floor-val" class="slider-val mono">0.00</span>
+                      </div>
+                      <input id="world-floor-range" class="glass-range" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
+                    </div>
+                  </details>
+                </div>
+                <p id="world-scan-note" class="glass-settings-note hidden"></p>
+                <div class="settings-section-label">Objects</div>
+                <div id="world-anchors-grid" class="settings-chips"></div>
+                <label class="toggle-row">
+                  <span>My scenes folders only</span>
+                  <input id="world-folders-only-toggle" type="checkbox" />
+                </label>
+                <div class="settings-chips">
+                  <button type="button" id="world-hide-btn" class="hud-btn">Hide this place</button>
+                  <button type="button" id="world-restore-btn" class="hud-btn hidden">Restore Built-ins</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="settings-assistant" class="settings-pane hub-settings-grid hidden">
+              <button type="button" id="entities-manage-btn" class="summary-card-btn">
+                <div>
+                  <div class="summary-card-title">Companions</div>
+                  <div id="entities-summary-names" class="summary-card-sub">Aria · Paladin · Mochi</div>
+                </div>
+                <span class="summary-card-arrow">Manage ▸</span>
+              </button>
+              <button type="button" id="apps-manage-btn" class="summary-card-btn">
+                <div>
+                  <div class="summary-card-title">App Permissions</div>
+                  <div id="apps-summary-counts" class="summary-card-sub mono">Loading...</div>
+                </div>
+                <span class="summary-card-arrow">Manage ▸</span>
+              </button>
+              <div class="settings-row settings-card">
+                <span>Thinking Mode</span>
+                <div class="pill-group" role="group" aria-label="Think mode">
+                  <button type="button" class="mini-seg active" data-think="auto">Auto</button>
+                  <button type="button" class="mini-seg" data-think="on">On</button>
+                  <button type="button" class="mini-seg" data-think="off">Off</button>
+                </div>
+              </div>
+              <div class="settings-row settings-card">
+                <span>Voice Engine</span>
+                <select id="voice-provider-select" class="glass-select" aria-label="Voice Engine">
+                  <option value="kokoro">Kokoro (Local CPU)</option>
+                  <option value="auto">Auto (Kokoro / Edge fallback)</option>
+                  <option value="edge">Edge (Online)</option>
+                  <option value="piper">Piper (Offline)</option>
+                </select>
+              </div>
+              <div class="settings-row settings-card">
+                <span>Kokoro Voice</span>
+                <select id="kokoro-voice-select" class="glass-select" aria-label="Kokoro Voice">
+                  <option value="af_heart">af_heart (softest)</option>
+                  <option value="af_bella">af_bella</option>
+                  <option value="af_sky">af_sky</option>
+                  <option value="af_nova">af_nova</option>
+                </select>
+              </div>
+              <div class="settings-row settings-card">
+                <span>STT Model</span>
+                <select id="stt-model-select" class="glass-select" aria-label="STT Model">
+                  <option value="small.en">small.en (Accurate ~1.2s)</option>
+                  <option value="base.en">base.en (Fast ~0.5s)</option>
+                </select>
+              </div>
+              <label class="toggle-row settings-card">
+                <span>Voice-Synced Text</span>
+                <input id="voice-sync-toggle" type="checkbox" checked />
+              </label>
+              <label class="toggle-row settings-card">
+                <span>Thinking Fillers</span>
+                <input id="thinking-fillers-toggle" type="checkbox" />
+              </label>
+              <div class="settings-section-label hub-span-full">Active Setup</div>
+              <div class="info-kv mono hub-span-full">
+                <span class="info-k">Persona</span><span id="info-persona" class="info-v">Aria</span>
+                <span class="info-k">Model</span><span id="info-model" class="info-v">—</span>
+                <span class="info-k">KB</span><span id="info-kb" class="info-v">—</span>
+                <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
+                <span class="info-k">STT</span><span id="info-stt" class="info-v">—</span>
+              </div>
+              <button type="button" id="reindex-btn" class="hud-btn hub-span-full justify-start" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Zone C (Right): Translucent Glass Chat Dock (~330-350px) -->
     <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
@@ -440,22 +422,26 @@
         </div>
       </div>
 
-      <div id="confirm-card" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
+      <div id="confirm-modal" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
         <div class="approval-head">
           <div>
             <div id="confirm-title" class="approval-title">Approval needed</div>
             <div id="confirm-tool" class="approval-tool mono">confirm_write</div>
           </div>
           <div class="approval-actions">
-            <button type="button" id="confirm-deny" class="hud-btn">Deny</button>
-            <button type="button" id="confirm-approve" class="approve-btn">Approve</button>
+            <button type="button" id="confirm-once" class="approve-btn">Allow Once</button>
+            <button type="button" id="confirm-session" class="hud-btn approval-tier-btn">This Session</button>
+            <button type="button" id="confirm-always" class="hud-btn approval-tier-btn">Always</button>
+            <button type="button" id="confirm-deny" class="hud-btn approval-deny-btn">Deny</button>
           </div>
         </div>
         <pre id="confirm-preview" class="approval-preview mono"></pre>
       </div>
 
       <!-- Reserved compact slot for future M17 Barge-In Stop & M18 Hybrid Local/Cloud/Vision controls -->
-      <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls"></div>
+      <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls">
+        <button type="button" id="btn-stop-turn" class="stop-turn-btn hidden" title="Stop active response (Esc)" aria-label="Stop response">Stop · Esc</button>
+      </div>
 
       <form id="chat-form" class="composer-wrap" autocomplete="off">
         <div class="command-pill compact-composer">

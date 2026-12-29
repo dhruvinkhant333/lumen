@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,6 +13,23 @@ from typing import Any
 LEVEL_READ_ONLY = "read_only"
 LEVEL_CONFIRM_WRITE = "confirm_write"
 ALLOWED_LEVELS = {LEVEL_READ_ONLY, LEVEL_CONFIRM_WRITE}
+
+DECISION_ONCE = "once"
+DECISION_SESSION = "session"
+DECISION_ALWAYS = "always"
+DECISION_DENY = "deny"
+VALID_DECISIONS = frozenset({DECISION_ONCE, DECISION_SESSION, DECISION_ALWAYS, DECISION_DENY})
+
+
+def normalize_decision(raw: Any) -> str:
+    """Normalize bool or string approval decision to once/session/always/deny."""
+    if raw is True:
+        return DECISION_ONCE
+    if isinstance(raw, str):
+        low = raw.strip().lower()
+        if low in VALID_DECISIONS:
+            return low
+    return DECISION_DENY
 
 _SENSITIVE_EXACT = frozenset(
     {".ssh", ".gnupg", ".env", "id_rsa", "id_ed25519", ".aws", ".netrc"}
@@ -79,12 +97,74 @@ class PermissionRegistry:
         self,
         allowed_root: Path,
         audit_log: Path,
-        confirm_cb: Callable[[str], bool] | None = None,
+        confirm_cb: Callable[[str], bool | str] | None = None,
+        *,
+        session_allow: set[str] | None = None,
+        always_allow: set[str] | None = None,
+        on_grant: Callable[[str, str], None] | None = None,
+        lock: threading.Lock | None = None,
     ) -> None:
         self.allowed_root = Path(allowed_root).resolve()
         self.audit_log = Path(audit_log)
         self.confirm_cb = confirm_cb
         self._tools: dict[str, ToolSpec] = {}
+        self._session_allow: set[str] = session_allow if session_allow is not None else set()
+        self._always_allow: set[str] = always_allow if always_allow is not None else set()
+        self._on_grant = on_grant
+        self._grant_lock = lock or threading.Lock()
+
+    def attach_grants(
+        self,
+        session_allow: set[str],
+        always_allow: set[str],
+        *,
+        on_grant: Callable[[str, str], None] | None = None,
+        lock: threading.Lock | None = None,
+    ) -> None:
+        """Attach shared session/always approval stores and persistence callback."""
+        self._session_allow = session_allow
+        self._always_allow = always_allow
+        self._on_grant = on_grant
+        if lock is not None:
+            self._grant_lock = lock
+
+    def is_granted(self, tool: str) -> str | None:
+        """Return 'session', 'always', or None for tool grant state."""
+        with self._grant_lock:
+            if tool in self._session_allow:
+                return DECISION_SESSION
+            if tool in self._always_allow:
+                return DECISION_ALWAYS
+            return None
+
+    def grant(self, tool: str, tier: str) -> None:
+        """Grant a tool 'session' or 'always' approval (never bypasses path/secret guards)."""
+        if tier not in {DECISION_SESSION, DECISION_ALWAYS}:
+            return
+        with self._grant_lock:
+            if tier == DECISION_SESSION:
+                self._session_allow.add(tool)
+            else:
+                self._always_allow.add(tool)
+        if self._on_grant is not None:
+            self._on_grant(tool, tier)
+
+    def revoke(self, tool: str) -> bool:
+        """Revoke any session or always approval for tool."""
+        with self._grant_lock:
+            removed = False
+            if tool in self._session_allow:
+                self._session_allow.discard(tool)
+                removed = True
+            if tool in self._always_allow:
+                self._always_allow.discard(tool)
+                removed = True
+            return removed
+
+    def list_grants(self) -> dict[str, list[str]]:
+        """Return sorted lists of active session and always tool grants."""
+        with self._grant_lock:
+            return {"session": sorted(self._session_allow), "always": sorted(self._always_allow)}
 
     def register(
         self,
@@ -145,7 +225,7 @@ class PermissionRegistry:
 
     def execute(
         self, name: str, args: dict[str, Any] | None = None,
-        confirm_cb: Callable[[str], bool] | None = None,
+        confirm_cb: Callable[[str], bool | str] | None = None,
     ) -> dict[str, Any]:
         call_args = dict(args) if args is not None else {}
         spec = self._tools.get(name)
@@ -153,26 +233,45 @@ class PermissionRegistry:
             self.log_audit(name, "unknown", call_args, "blocked", "unknown", "Unknown tool.")
             return self._result(name, "unknown", "unknown", error=f"Unknown tool: {name}")
 
+        audit_decision = "allowed"
         try:
             if spec.level == LEVEL_CONFIRM_WRITE:
                 preview_text = (
                     spec.preview(call_args) if spec.preview is not None
                     else f"Allow write tool '{spec.name}' with args: {call_args}"
                 )
-                cb = confirm_cb if confirm_cb is not None else self.confirm_cb
-                if cb is None or cb(preview_text) is not True:
-                    self.log_audit(spec.name, spec.level, call_args, "denied", "cancelled", preview_text)
-                    return self._result(
-                        spec.name, spec.level, "denied",
-                        error="Confirmation denied or unavailable.",
-                    )
+                grant_tier = self.is_granted(spec.name)
+                if grant_tier == DECISION_SESSION:
+                    audit_decision = "allowed_session"
+                elif grant_tier == DECISION_ALWAYS:
+                    audit_decision = "allowed_always"
+                else:
+                    cb = confirm_cb if confirm_cb is not None else self.confirm_cb
+                    raw_dec = cb(preview_text) if cb is not None else False
+                    decision = normalize_decision(raw_dec)
+                    if decision == DECISION_DENY:
+                        self.log_audit(spec.name, spec.level, call_args, "denied", "cancelled", preview_text)
+                        return self._result(
+                            spec.name, spec.level, "denied",
+                            error="Confirmation denied or unavailable.",
+                        )
+                    if decision == DECISION_SESSION:
+                        self.grant(spec.name, DECISION_SESSION)
+                        audit_decision = "allowed_session"
+                    elif decision == DECISION_ALWAYS:
+                        self.grant(spec.name, DECISION_ALWAYS)
+                        audit_decision = "allowed_always"
+                    elif raw_dec is True:
+                        audit_decision = "allowed"
+                    else:
+                        audit_decision = "allowed_once"
             res = spec.handler(call_args)
         except PermissionError as exc:
             self.log_audit(spec.name, spec.level, call_args, "blocked", "denied", str(exc))
             return self._result(spec.name, spec.level, "denied", error=str(exc))
         except Exception as exc:
-            self.log_audit(spec.name, spec.level, call_args, "allowed", "error", str(exc))
+            self.log_audit(spec.name, spec.level, call_args, audit_decision, "error", str(exc))
             return self._result(spec.name, spec.level, "error", error=str(exc))
 
-        self.log_audit(spec.name, spec.level, call_args, "allowed", "ok")
+        self.log_audit(spec.name, spec.level, call_args, audit_decision, "ok")
         return self._result(spec.name, spec.level, "ok", result=res)

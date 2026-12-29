@@ -21,9 +21,16 @@ const entityQuickBar = document.getElementById("entity-quick-bar");
 const statePill = document.getElementById("state-pill");
 const cleanViewBtn = document.getElementById("clean-view-btn");
 const restoreUiBtn = document.getElementById("restore-ui-btn");
-const glassDrawer = document.getElementById("glass-drawer");
+const healthPill = document.getElementById("health-pill");
+const monitorCard = document.getElementById("monitor-card");
+const monitorClose = document.getElementById("monitor-close");
+const hubOpenBtn = document.getElementById("hub-open-btn");
+const hubModalBackdrop = document.getElementById("hub-modal-backdrop");
+const hubModal = document.getElementById("hub-modal");
+const hubClose = document.getElementById("hub-close");
 const drawerTitle = document.getElementById("drawer-title");
-const drawerClose = document.getElementById("drawer-close");
+const memSavedPane = document.getElementById("mem-saved-pane");
+const tabLearned = document.getElementById("tab-learned");
 const remBadge = document.getElementById("rem-badge");
 
 const feed = document.getElementById("chat-feed");
@@ -54,11 +61,14 @@ const kbRefresh = document.getElementById("kb-refresh");
 const auditRefresh = document.getElementById("audit-refresh");
 const reminderList = document.getElementById("reminder-list");
 
-const confirmCard = document.getElementById("confirm-card");
+const confirmCard = document.getElementById("confirm-modal");
 const confirmTool = document.getElementById("confirm-tool");
 const confirmPreview = document.getElementById("confirm-preview");
-const confirmApprove = document.getElementById("confirm-approve");
+const confirmOnce = document.getElementById("confirm-once");
+const confirmSession = document.getElementById("confirm-session");
+const confirmAlways = document.getElementById("confirm-always");
 const confirmDeny = document.getElementById("confirm-deny");
+const btnStopTurn = document.getElementById("btn-stop-turn");
 
 AriaPresence.init(roomStage);
 
@@ -71,9 +81,12 @@ let isListening = false;
 let currentState = "IDLE";
 let inFlightCount = 0;
 let activeConfirmId = null;
+let activeStreamCtrl = null;
 let pollTimer = null;
 let appliedServerUi = false;
-let openDrawerTab = "monitor";
+let openDrawerTab = "knowledge";
+let memSubTab = "saved";
+let hubOpen = false;
 
 function headers() {
   return { "Content-Type": "application/json", "X-Companion-Token": TOKEN };
@@ -131,12 +144,37 @@ function applyTheme(theme) {
   try { localStorage.setItem("companion_theme", clean); } catch (_e) {}
 }
 
+function isTurnActive() {
+  if (currentState === "SPEAKING" || currentState === "THINKING" || currentState === "EXECUTING") return true;
+  return Boolean(activeStreamCtrl || (inFlightCount > 0 && !activeConfirmId && currentState !== "WAITING_APPROVAL"));
+}
+
+function syncStopButton() {
+  if (!btnStopTurn) return;
+  btnStopTurn.classList.toggle("hidden", !isTurnActive());
+}
+
+async function stopActiveTurn() {
+  const ctrl = activeStreamCtrl;
+  activeStreamCtrl = null;
+  if (ctrl) ctrl.abort();
+  clearBeatTimers();
+  if (activeRevealCancel) activeRevealCancel();
+  AriaPresence.setVisemes([]);
+  AriaPresence.setAudioLevel(0);
+  sendBtn.disabled = false;
+  setUIState("IDLE");
+  await fetch("/api/voice/cancel", { method: "POST", headers: headers(), body: JSON.stringify({}) }).catch(() => {});
+  pollStatus();
+}
+
 function setUIState(st) {
   const clean = st || "IDLE";
   currentState = clean;
   statePill.dataset.state = clean;
   statePill.textContent = STATE_LABELS[clean] || clean;
   AriaPresence.setState(clean);
+  syncStopButton();
 }
 
 function applyLifeSnapshot(life) {
@@ -157,45 +195,89 @@ function setCleanView(on) {
   if (on) closeDrawer();
 }
 
+function toggleMonitorCard(force) {
+  if (!monitorCard) return;
+  const shouldHide = typeof force === "boolean" ? !force : !monitorCard.classList.contains("hidden");
+  monitorCard.classList.toggle("hidden", shouldHide);
+  healthPill?.setAttribute("aria-expanded", String(!shouldHide));
+  if (!shouldHide) utilityPanels.refreshHealth();
+}
+
 function closeDrawer() {
-  openDrawerTab = null;
-  glassDrawer.classList.add("hidden");
-  document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.classList.remove("active"));
+  hubOpen = false;
+  hubModalBackdrop?.classList.add("hidden");
+  hubModal?.classList.add("hidden");
+  hubOpenBtn?.classList.remove("active");
+  hubOpenBtn?.setAttribute("aria-expanded", "false");
   if (AriaPresence.setEditMode) AriaPresence.setEditMode(false);
 }
 
+function openHubModal(tab) {
+  hubOpen = true;
+  hubModalBackdrop?.classList.remove("hidden");
+  hubModal?.classList.remove("hidden");
+  hubOpenBtn?.classList.add("active");
+  hubOpenBtn?.setAttribute("aria-expanded", "true");
+  switchDrawerTab(tab || openDrawerTab || "knowledge");
+}
+
+function toggleHubModal() {
+  if (hubOpen) closeDrawer();
+  else openHubModal();
+}
+
 const DRAWER_TITLES = {
-  monitor: "System Monitor",
-  memory: "Saved Memories",
-  learned: "Learned & Episodes",
-  reminders: "Reminders",
   knowledge: "Knowledge & Folders",
+  memory: "Memory",
+  reminders: "Reminders",
   audit: "Audit Log",
   settings: "Settings",
 };
 
-function switchDrawerTab(tab, allowToggle = false) {
-  if (allowToggle && openDrawerTab === tab) { closeDrawer(); return; }
-  openDrawerTab = tab;
-  drawerTitle.textContent = DRAWER_TITLES[tab] || "Panel";
-  glassDrawer.classList.remove("hidden");
-  document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.classList.toggle("active", b.dataset.drawerTab === tab));
-  memAddToggle.classList.toggle("hidden", tab !== "memory");
-  memRefresh.classList.toggle("hidden", tab !== "memory");
-  reflectBtn.classList.toggle("hidden", tab !== "learned");
-  remRefresh.classList.toggle("hidden", tab !== "reminders");
-  kbRefresh.classList.toggle("hidden", tab !== "knowledge");
-  auditRefresh.classList.toggle("hidden", tab !== "audit");
-  for (const name of ["monitor", "memory", "learned", "reminders", "knowledge", "audit", "settings"]) {
-    document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tab);
+function syncMemoryHeaderActions() {
+  const inMemory = openDrawerTab === "memory";
+  memAddToggle.classList.toggle("hidden", !inMemory || memSubTab !== "saved");
+  memRefresh.classList.toggle("hidden", !inMemory || memSubTab !== "saved");
+  reflectBtn.classList.toggle("hidden", !inMemory || memSubTab !== "learned");
+}
+
+function switchMemorySubTab(sub, shouldLoad = true) {
+  memSubTab = sub === "learned" ? "learned" : "saved";
+  document.querySelectorAll("[data-mem-sub]").forEach((b) => {
+    const active = b.dataset.memSub === memSubTab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  memSavedPane?.classList.toggle("hidden", memSubTab !== "saved");
+  tabLearned?.classList.toggle("hidden", memSubTab !== "learned");
+  syncMemoryHeaderActions();
+  if (shouldLoad) {
+    if (memSubTab === "learned") loadLearning();
+    else loadMemories();
   }
-  if (tab === "monitor") utilityPanels.refreshHealth();
-  else if (tab === "memory") loadMemories();
-  else if (tab === "learned") loadLearning();
-  else if (tab === "reminders") loadReminders();
-  else if (tab === "knowledge") utilityPanels.loadKbRoots();
-  else if (tab === "audit") utilityPanels.loadAudit();
-  else if (tab === "settings") { settingsCtrl.loadWorld(); settingsCtrl.loadAssistantSettings(); }
+}
+
+function switchDrawerTab(tab) {
+  const next = DRAWER_TITLES[tab] ? tab : "knowledge";
+  openDrawerTab = next;
+  drawerTitle.textContent = DRAWER_TITLES[next] || "Hub";
+  document.querySelectorAll("[data-drawer-tab]").forEach((b) => {
+    const active = b.dataset.drawerTab === next;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  syncMemoryHeaderActions();
+  remRefresh.classList.toggle("hidden", next !== "reminders");
+  kbRefresh.classList.toggle("hidden", next !== "knowledge");
+  auditRefresh.classList.toggle("hidden", next !== "audit");
+  for (const name of ["knowledge", "memory", "reminders", "audit", "settings"]) {
+    document.getElementById(`tab-${name}`)?.classList.toggle("hidden", name !== next);
+  }
+  if (next === "knowledge") utilityPanels.loadKbRoots();
+  else if (next === "memory") switchMemorySubTab(memSubTab, true);
+  else if (next === "reminders") loadReminders();
+  else if (next === "audit") utilityPanels.loadAudit();
+  else if (next === "settings") { settingsCtrl.loadWorld(); settingsCtrl.loadAssistantSettings(); }
 }
 
 function renderFormattedText(target, rawText) {
@@ -547,6 +629,7 @@ function showConfirm(pending) {
   if (!pending) {
     activeConfirmId = null;
     confirmCard.classList.add("hidden");
+    syncStopButton();
     return;
   }
   activeConfirmId = pending.id;
@@ -556,13 +639,15 @@ function showConfirm(pending) {
   setUIState("WAITING_APPROVAL");
 }
 
-async function resolveConfirm(approved) {
+async function resolveConfirm(decision) {
   if (!activeConfirmId) return;
   const id = activeConfirmId;
+  const dec = typeof decision === "string" ? decision : (decision ? "once" : "deny");
   activeConfirmId = null;
   confirmCard.classList.add("hidden");
+  syncStopButton();
   try {
-    await fetch("/api/confirm", { method: "POST", headers: headers(), body: JSON.stringify({ id, approved }) });
+    await fetch("/api/confirm", { method: "POST", headers: headers(), body: JSON.stringify({ id, decision: dec, approved: dec !== "deny" }) });
   } finally {
     pollStatus();
   }
@@ -905,9 +990,13 @@ async function sendChat(message) {
   let turnVibe = "";
   let streamedText = "";
   const lang = "en";
+  const ctrl = new AbortController();
+  activeStreamCtrl = ctrl;
+  syncStopButton();
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: headers(),
+      signal: ctrl.signal,
       body: JSON.stringify({ message, think_mode: thinkMode, lang, language: lang }),
     });
     if (!res.ok || !res.body) {
@@ -1016,7 +1105,14 @@ async function sendChat(message) {
       } else if (ev === "done") {
         if (data.lang) turnLang = data.lang;
         if (data.vibe) turnVibe = data.vibe;
-        if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
+        if (data.cancelled) {
+          AriaPresence.setVisemes([]);
+          AriaPresence.setAudioLevel(0);
+          if (activeRevealCancel) activeRevealCancel();
+          const partial = fullText || data.reply || streamedText || "";
+          if (partial) renderFormattedText(assistant.body, partial);
+          else if (assistant.body.textContent === "Thinking..." || !assistant.body.textContent) assistant.body.textContent = "Stopped.";
+        } else if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
         else {
           const finalReply = fullText || data.reply || streamedText || "";
           if (voicePending && finalReply && !revealed) {
@@ -1037,14 +1133,25 @@ async function sendChat(message) {
         if (activeConfirmId) showConfirm(null);
       }
     });
-    if (openDrawerTab === "memory") loadMemories();
-    if (openDrawerTab === "reminders") loadReminders();
+    if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
+    if (hubOpen && openDrawerTab === "reminders") loadReminders();
   } catch (err) {
-    assistant.wrap.className = "bubble error";
-    assistant.body.textContent = `Request failed: ${err.message}`;
+    if (err?.name === "AbortError") {
+      AriaPresence.setVisemes([]);
+      AriaPresence.setAudioLevel(0);
+      if (activeRevealCancel) activeRevealCancel();
+      const partial = fullText || streamedText || "";
+      if (partial) renderFormattedText(assistant.body, partial);
+      else assistant.body.textContent = "Stopped.";
+    } else {
+      assistant.wrap.className = "bubble error";
+      assistant.body.textContent = `Request failed: ${err.message}`;
+    }
   } finally {
+    if (activeStreamCtrl === ctrl) activeStreamCtrl = null;
     inFlightCount = Math.max(0, inFlightCount - 1);
     sendBtn.disabled = false;
+    syncStopButton();
     pollStatus();
     schedulePoll();
   }
@@ -1161,9 +1268,12 @@ async function stopVoiceStream() {
       else { renderFormattedText(assistant.body, finalTxt); feed.scrollTop = feed.scrollHeight; }
     }
   };
+  const ctrl = new AbortController();
+  activeStreamCtrl = ctrl;
+  syncStopButton();
   try {
     const lang = "en";
-    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
+    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), signal: ctrl.signal, body: JSON.stringify({ lang, language: lang }) });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       addBubble("error", errData.error || `HTTP ${res.status}`);
@@ -1233,39 +1343,90 @@ async function stopVoiceStream() {
         target.body.textContent = data.message || "Voice error.";
       } else if (ev === "done") {
         AriaPresence.setAudioLevel(0);
-        if (!revealed && fullText) flushInstant();
-        if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
-        const finalVReply = fullText || data.reply || "";
-        if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
-          attachBubbleFeedback(assistant, {
-            userText: data.transcript || lastTranscript,
-            replyText: finalVReply,
-            lang: data.lang || activeLang(),
-            vibe: data.vibe || "",
-          });
+        if (data.cancelled) {
+          AriaPresence.setVisemes([]);
+          if (activeRevealCancel) activeRevealCancel();
+          const partial = fullText || data.reply || streamedText || "";
+          if (assistant) renderFormattedText(assistant.body, partial || "Stopped.");
+        } else {
+          if (!revealed && fullText) flushInstant();
+          if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
+          const finalVReply = fullText || data.reply || "";
+          if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
+            attachBubbleFeedback(assistant, {
+              userText: data.transcript || lastTranscript,
+              replyText: finalVReply,
+              lang: data.lang || activeLang(),
+              vibe: data.vibe || "",
+            });
+          }
         }
-        if (openDrawerTab === "memory") loadMemories();
+        if (hubOpen && openDrawerTab === "memory" && memSubTab === "saved") loadMemories();
       }
     });
   } catch (err) {
-    flushInstant();
-    addBubble("error", `Voice stop error: ${err.message}`);
+    if (err?.name === "AbortError") {
+      AriaPresence.setVisemes([]);
+      AriaPresence.setAudioLevel(0);
+      if (activeRevealCancel) activeRevealCancel();
+      if (assistant && !(fullText || streamedText)) assistant.body.textContent = "Stopped.";
+    } else {
+      flushInstant();
+      addBubble("error", `Voice stop error: ${err.message}`);
+    }
   } finally {
+    if (activeStreamCtrl === ctrl) activeStreamCtrl = null;
     clearTimeout(syncTimer);
     inFlightCount = Math.max(0, inFlightCount - 1);
+    syncStopButton();
     pollStatus();
     schedulePoll();
   }
 }
 
 // Event bindings
-confirmApprove.addEventListener("click", () => resolveConfirm(true));
-confirmDeny.addEventListener("click", () => resolveConfirm(false));
+confirmOnce?.addEventListener("click", () => resolveConfirm("once"));
+confirmSession?.addEventListener("click", () => resolveConfirm("session"));
+confirmAlways?.addEventListener("click", () => resolveConfirm("always"));
+confirmDeny?.addEventListener("click", () => resolveConfirm("deny"));
+btnStopTurn?.addEventListener("click", () => stopActiveTurn());
 cleanViewBtn.addEventListener("click", () => setCleanView(true));
 restoreUiBtn.addEventListener("click", () => setCleanView(false));
-drawerClose.addEventListener("click", closeDrawer);
-document.getElementById("health-pill")?.addEventListener("click", () => switchDrawerTab("monitor", true));
-document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab, true)));
+hubClose?.addEventListener("click", closeDrawer);
+hubOpenBtn?.addEventListener("click", toggleHubModal);
+hubModalBackdrop?.addEventListener("click", (ev) => { if (ev.target === hubModalBackdrop) closeDrawer(); });
+healthPill?.addEventListener("click", () => toggleMonitorCard());
+monitorClose?.addEventListener("click", () => toggleMonitorCard(false));
+document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab)));
+document.querySelectorAll("[data-mem-sub]").forEach((b) => b.addEventListener("click", () => switchMemorySubTab(b.dataset.memSub, true)));
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    toggleHubModal();
+    return;
+  }
+  if (ev.key === "Escape") {
+    const entOpen = !document.getElementById("entities-modal-backdrop")?.classList.contains("hidden");
+    const appsOpen = !document.getElementById("apps-modal-backdrop")?.classList.contains("hidden");
+    const pinOpen = !document.getElementById("pin-hint")?.classList.contains("hidden");
+    if (entOpen || appsOpen || pinOpen) return;
+    const confirmOpen = Boolean(confirmCard && !confirmCard.classList.contains("hidden"));
+    if (confirmOpen) {
+      ev.preventDefault();
+      resolveConfirm("deny");
+      return;
+    }
+    if (hubOpen) {
+      ev.preventDefault();
+      closeDrawer();
+      return;
+    }
+    if (isTurnActive()) {
+      ev.preventDefault();
+      stopActiveTurn();
+    }
+  }
+});
 settingsCtrl.bind();
 document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x.dataset.think === thinkMode));
 document.querySelectorAll("[data-think]").forEach((b) => b.addEventListener("click", () => {
@@ -1312,7 +1473,7 @@ newChatBtn.addEventListener("click", async () => {
     if (res.ok) {
       showWelcome();
       AriaPresence.triggerGreeting();
-      setTimeout(() => { if (openDrawerTab === "learned") loadLearning(); }, 1800);
+      setTimeout(() => { if (hubOpen && openDrawerTab === "memory" && memSubTab === "learned") loadLearning(); }, 1800);
     }
   } catch (_e) {}
 });
