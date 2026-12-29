@@ -242,6 +242,7 @@ class UIBridge:
     def kb_roots_payload(self): return _data.kb_roots_payload(self)
     def update_kb_roots(self, body: dict[str, Any]): return _data.update_kb_roots(self, body)
     def kb_search(self, query: str, limit: int = 6): return _data.kb_search(self, query, limit)
+    def get_capabilities(self): return _data.get_capabilities(self)
     def get_audit(self, limit: int = 20): return _data.get_audit(self, limit)
 
     # --- Chat pipeline ---
@@ -292,6 +293,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path, bridge = unquote(urlparse(self.path).path), self.server.bridge  # type: ignore[attr-defined]
         if path == "/": self._send(200, _MIME[".html"], (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(_TOKEN_TAG, bridge.token).encode("utf-8")); return
+        if path == "/api/capabilities": self._json(200, bridge.get_capabilities()); return
         if path == "/api/status": self._json(200, bridge.status()); return
         if path == "/api/system/health": self._json(200, bridge.get_system_health()); return
         if path == "/api/kb/roots": self._json(200, bridge.kb_roots_payload()); return

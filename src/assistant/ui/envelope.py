@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json, re
+import difflib, json, re
 from collections.abc import Callable
 from typing import Any
 
@@ -140,6 +140,27 @@ _UNRIGGED_BODY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_GESTURE_STEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("clap", re.compile(r"\bclap(?:ping)?\b", re.IGNORECASE)),
+    ("wave", re.compile(r"\bwav(?:e|ing)\b", re.IGNORECASE)),
+    ("hands_up", re.compile(r"\b(?:raise\s+(?:your\s+)?hands?|hands?\s+up)\b", re.IGNORECASE)),
+    ("hair", re.compile(r"\b(?:fix|brush|touch|twirl)\s+(?:your\s+)?hair\b", re.IGNORECASE)),
+    ("hug", re.compile(r"\bhug(?:\s+me)?\b", re.IGNORECASE)),
+    ("high_five", re.compile(r"\bhigh[\s-]+five\b", re.IGNORECASE)),
+    ("thumbs_up", re.compile(r"\bthumbs?\s+up\b", re.IGNORECASE)),
+    ("cross_arms", re.compile(r"\bcross\s+(?:your\s+)?arms\b", re.IGNORECASE)),
+)
+
+def match_gesture_stem(user_text: str) -> str | None:
+    """Return canonical gesture stem (e.g. 'clap', 'wave') for an unrigged body-action prompt."""
+    raw = " ".join(str(user_text or "").strip().split())
+    if not raw:
+        return None
+    for stem, pat in _GESTURE_STEM_PATTERNS:
+        if pat.search(raw):
+            return stem
+    return None
+
 def detect_unrigged_body_action(user_text: str) -> bool:
     """Return True when user explicitly asks for an unrigged arm/hand/hair/hug body gesture."""
     raw = " ".join(str(user_text or "").strip().split())
@@ -178,6 +199,42 @@ _REQ_DEMO_RE = re.compile(
     re.IGNORECASE,
 )
 
+_FUZZY_LEAD_RE = re.compile(
+    r"^(?:(?:hey|aria|please|pls|ok|okay|now|can|could|will|would|you|let'?s|see|show|me|us|do|give|make|act|look|be|pull|try|put|on|flash|start|a|an|your|that|the)\b[, ]*)+",
+    re.IGNORECASE,
+)
+_FUZZY_TAIL_RE = re.compile(
+    r"(?:[, ]*\b(?:face|expression|look|mood|one|please|pls|for\s+me|right\s+now)\b)+$",
+    re.IGNORECASE,
+)
+_REQ_EXPR_KEYS: tuple[str, ...] = tuple(_REQ_EXPR_MAP.keys())
+_REQ_EXPR_SHORT_KEYS: tuple[str, ...] = tuple(k for k in _REQ_EXPR_KEYS if len(k) <= 4 and " " not in k)
+_FUZZY_SKIP_TOKENS = frozenset({
+    "what", "when", "where", "which", "that", "this", "with", "from", "have", "your",
+    "about", "hello", "good", "very", "just", "like", "know", "want", "need", "help",
+    "code", "file", "test", "plan", "look", "face", "mood", "please", "tell", "explain",
+    "make", "show", "give", "some", "more", "time", "okay", "yeah", "stop", "wait",
+})
+
+def _fuzzy_match_expression(raw: str) -> str | None:
+    """Fallback difflib matcher for 1-2 letter typos on short expression requests (<= 6 words)."""
+    words = [w.strip(".,!?;:\"'()") for w in raw.lower().split() if w.strip(".,!?;:\"'()")]
+    if not words or len(words) > 6:
+        return None
+    joined = " ".join(words)
+    stripped = _FUZZY_TAIL_RE.sub("", _FUZZY_LEAD_RE.sub("", joined)).strip()
+    for cand in dict.fromkeys(c for c in (stripped, joined) if c):
+        if len(cand) >= 4:
+            hits = difflib.get_close_matches(cand, _REQ_EXPR_KEYS, n=1, cutoff=0.78)
+            if hits:
+                return _REQ_EXPR_MAP.get(hits[0])
+        elif len(cand) == 3 and not re.search(r"[aeiouy]", cand):
+            # Allow vowel-less 3-char typo (e.g. "wnk" -> "wink") without matching words like "win"/"ink".
+            hits = difflib.get_close_matches(cand, _REQ_EXPR_SHORT_KEYS, n=1, cutoff=0.78)
+            if hits:
+                return _REQ_EXPR_MAP.get(hits[0])
+    return None
+
 def detect_requested_expression(user_text: str) -> str | None:
     """Detect explicit face/expression demo requests (<1ms) and return canonical recipe name or None."""
     raw = " ".join(str(user_text or "").strip().split())
@@ -193,7 +250,7 @@ def detect_requested_expression(user_text: str) -> str | None:
         return "wink"
     if re.search(r"\b(?:can|could)\s+you\s+wink\b", raw, re.IGNORECASE):
         return "wink"
-    return None
+    return _fuzzy_match_expression(raw)
 
 _EXPR_FIND_RE = re.compile(
     rf"\[(?:expr\s*:\s*([a-z0-9_-]+(?:\s*\|\s*[a-z0-9_-]+)*)|({_EXPR_LIST}))\]",
