@@ -6,7 +6,7 @@ import json, os, secrets, subprocess, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from assistant.actions.desktop import ReminderScheduler
 from assistant.config import Config, load_config
@@ -238,6 +238,11 @@ class UIBridge:
     def entities_payload(self): return _data.entities_payload(self)
     def status(self): return _data.status(self)
     def run_index(self, path_arg: str = ''): return _data.run_index(self, path_arg)
+    def get_system_health(self): return _data.get_system_health(self)
+    def kb_roots_payload(self): return _data.kb_roots_payload(self)
+    def update_kb_roots(self, body: dict[str, Any]): return _data.update_kb_roots(self, body)
+    def kb_search(self, query: str, limit: int = 6): return _data.kb_search(self, query, limit)
+    def get_audit(self, limit: int = 20): return _data.get_audit(self, limit)
 
     # --- Chat pipeline ---
     def _kb_hits(self, text: str, reg: Any): return _chat._kb_hits(self, text, reg)
@@ -288,6 +293,18 @@ class _Handler(BaseHTTPRequestHandler):
         path, bridge = unquote(urlparse(self.path).path), self.server.bridge  # type: ignore[attr-defined]
         if path == "/": self._send(200, _MIME[".html"], (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(_TOKEN_TAG, bridge.token).encode("utf-8")); return
         if path == "/api/status": self._json(200, bridge.status()); return
+        if path == "/api/system/health": self._json(200, bridge.get_system_health()); return
+        if path == "/api/kb/roots": self._json(200, bridge.kb_roots_payload()); return
+        if path == "/api/kb/search":
+            qs = parse_qs(urlparse(self.path).query)
+            try: lim = int((qs.get("limit") or ["6"])[0])
+            except ValueError: lim = 6
+            self._json(200, bridge.kb_search((qs.get("q") or [""])[0], limit=lim)); return
+        if path == "/api/audit":
+            qs = parse_qs(urlparse(self.path).query)
+            try: lim = int((qs.get("limit") or ["20"])[0])
+            except ValueError: lim = 20
+            self._json(200, bridge.get_audit(limit=lim)); return
         if path == "/api/history": self._json(200, bridge.get_history()); return
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
         if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
@@ -392,6 +409,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not cat or not content: self._json(400, {"error": "Category and content are required."}); return
             self._json(200, bridge.save_memory(cat, content)); return
         if path == "/api/index": self._json(200, bridge.run_index(str(body.get("path") or "").strip())); return
+        if path == "/api/kb/roots": c, d = bridge.update_kb_roots(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/voice/start": c, d = bridge.voice_start(str(body.get("lang") or body.get("language") or "auto").lower()); self._json(c, d); return
         if path == "/api/voice/interrupt": self._json(200, bridge.interrupt_speaking()); return
         if path == "/api/voice/stop":

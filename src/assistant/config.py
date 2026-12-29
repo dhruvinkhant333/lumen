@@ -85,6 +85,36 @@ def _load_json_dict(path: Path) -> dict[str, Any]:
         return {}
 
 
+def validate_knowledge_root(raw: str | Path) -> Path:
+    """Validate an extra knowledge root directory and return its resolved Path."""
+    raw_str = str(raw or "").strip()
+    if not raw_str:
+        raise ValueError("Knowledge root path cannot be empty.")
+    if "\x00" in raw_str:
+        raise ValueError("Knowledge root path contains null byte.")
+    from assistant.permissions.registry import is_sensitive_path
+    if is_sensitive_path(raw_str):
+        raise ValueError(f"Sensitive path blocked as knowledge root: {raw_str}")
+    try:
+        resolved = Path(raw_str).expanduser().resolve(strict=False)
+    except OSError as exc:
+        raise ValueError(f"Invalid knowledge root path: {exc}") from exc
+    if is_sensitive_path(resolved):
+        raise ValueError(f"Sensitive path blocked as knowledge root: {resolved}")
+    if resolved == Path(resolved.anchor):
+        raise ValueError("Filesystem root '/' cannot be added as a knowledge root.")
+    try:
+        if resolved == Path.home().resolve(strict=False):
+            raise ValueError("Home directory itself cannot be added as a knowledge root.")
+    except RuntimeError:
+        pass
+    if not resolved.exists():
+        raise ValueError(f"Knowledge root does not exist: {resolved}")
+    if not resolved.is_dir():
+        raise ValueError(f"Knowledge root must be a directory: {resolved}")
+    return resolved
+
+
 @dataclass(frozen=True)
 class Config:
     """Immutable local-first assistant configuration."""
@@ -153,8 +183,8 @@ class Config:
     cloud_api_key: str = ""
     cloud_model: str = ""
 
-    def _apply_json_settings(self) -> None:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}}
+    def _apply_json_settings(self) -> list[str]:
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -308,9 +338,11 @@ class Config:
         for fk, fattr in (("worlds_3d", "feature_worlds_3d"), ("life_routines", "feature_life_routines"), ("auto_lessons", "feature_auto_lessons")):
             if isinstance(merged["features"].get(fk), bool):
                 object.__setattr__(self, fattr, merged["features"][fk])
+        raw_kb_roots = merged["knowledge"].get("roots")
+        return [r.strip() for r in raw_kb_roots if isinstance(r, str) and r.strip()] if isinstance(raw_kb_roots, list) else []
 
     def __post_init__(self) -> None:
-        self._apply_json_settings()
+        json_kb_roots = self._apply_json_settings()
         if not self.whisper_model:
             env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
             local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"
@@ -322,18 +354,23 @@ class Config:
                 resolved = "small.en"
             object.__setattr__(self, "whisper_model", resolved)
         if not self.knowledge_roots:
+            ws = self.workspace_root.resolve(strict=False)
+            candidates: list[str] = list(json_kb_roots)
             raw_roots = os.environ.get("COMPANION_KNOWLEDGE_ROOTS", "").strip()
             if raw_roots:
-                roots = tuple(
-                    dict.fromkeys(
-                        Path(p.strip()).expanduser().resolve(strict=False)
-                        for p in raw_roots.split(",")
-                        if p.strip()
-                    )
-                )
-            else:
-                roots = (self.workspace_root.resolve(strict=False),)
-            object.__setattr__(self, "knowledge_roots", roots)
+                candidates.extend(p.strip() for p in raw_roots.split(",") if p.strip())
+            merged_roots: list[Path] = [ws]
+            for raw_p in candidates:
+                cand = Path(raw_p).expanduser()
+                if not cand.is_absolute():
+                    cand = ws / cand
+                try:
+                    valid = validate_knowledge_root(cand)
+                except ValueError:
+                    continue
+                if valid not in merged_roots:
+                    merged_roots.append(valid)
+            object.__setattr__(self, "knowledge_roots", tuple(merged_roots))
         for attr, env_name in (
             ("cloud_url", "COMPANION_CLOUD_URL"),
             ("cloud_api_key", "COMPANION_CLOUD_API_KEY"),

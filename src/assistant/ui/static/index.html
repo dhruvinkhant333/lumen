@@ -96,6 +96,7 @@
           <span id="brand-dot" class="brand-dot" data-accent="amber" aria-hidden="true"></span>
           <span id="brand-name" class="brand-name">Aria</span>
           <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
+          <span id="health-pill" class="health-pill mono" title="System health loading...">Health…</span>
           <span id="entity-quick-bar" class="entity-quick-bar" aria-label="Switch companion"></span>
         </div>
         <div id="life-subtitle" class="life-subtitle">Loading room state...</div>
@@ -106,6 +107,8 @@
         <button type="button" class="hud-btn" data-drawer-tab="reminders">
           Reminders <span id="rem-badge" class="count-badge hidden">0</span>
         </button>
+        <button type="button" class="hud-btn" data-drawer-tab="knowledge">Knowledge</button>
+        <button type="button" class="hud-btn" data-drawer-tab="audit">Audit</button>
         <button type="button" class="hud-btn" data-drawer-tab="settings" title="Settings (Glass, Worlds, Assistant)">Settings</button>
         <span class="hud-sep" aria-hidden="true"></span>
         <button type="button" id="new-chat-btn" class="hud-btn">New Chat</button>
@@ -122,6 +125,8 @@
           <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
           <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect Now</button>
           <button type="button" id="rem-refresh" class="icon-btn hidden" title="Refresh reminders" aria-label="Refresh reminders">↻</button>
+          <button type="button" id="kb-refresh" class="icon-btn hidden" title="Refresh knowledge roots" aria-label="Refresh knowledge roots">↻</button>
+          <button type="button" id="audit-refresh" class="icon-btn hidden" title="Refresh audit log" aria-label="Refresh audit log">↻</button>
           <button type="button" id="drawer-close" class="icon-btn" title="Close drawer" aria-label="Close drawer">×</button>
         </div>
       </div>
@@ -140,6 +145,18 @@
           <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
           <button type="submit" class="mem-save-btn">Save</button>
         </form>
+        <div class="mem-filter-bar">
+          <input id="mem-search-input" type="search" placeholder="Filter memories..." aria-label="Search memories" />
+          <select id="mem-filter-cat" class="glass-select" aria-label="Filter memory category">
+            <option value="all">All</option>
+            <option value="preferences">preferences</option>
+            <option value="project">project</option>
+            <option value="study">study</option>
+            <option value="decisions">decisions</option>
+            <option value="history">history</option>
+            <option value="tasks">tasks</option>
+          </select>
+        </div>
         <div id="memory-list" class="scroll-list">
           <div class="empty-note">No saved memories yet.</div>
         </div>
@@ -157,6 +174,37 @@
       <div id="tab-reminders" class="drawer-body hidden">
         <div id="reminder-list" class="scroll-list">
           <div class="empty-note">No pending reminders.</div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Knowledge & Folders -->
+      <div id="tab-knowledge" class="drawer-body hidden">
+        <div class="kb-status-row">
+          <span id="kb-pdf-badge" class="tag-chip mono">PDF: Off</span>
+          <span id="kb-meta" class="kb-meta mono">0 entries</span>
+          <button type="button" id="kb-reindex-btn" class="hud-btn accent-btn">Re-index All</button>
+        </div>
+        <form id="kb-add-form" class="kb-add-form" autocomplete="off">
+          <input id="kb-add-input" type="text" placeholder="Add folder path..." aria-label="Add knowledge folder path" />
+          <button type="submit" class="mem-save-btn">Add</button>
+        </form>
+        <div id="kb-add-error" class="apps-error hidden" role="alert"></div>
+        <div class="kb-search-wrap">
+          <input id="kb-search-input" type="search" placeholder="Search indexed files &amp; PDFs..." aria-label="Search knowledge base" />
+          <span id="kb-search-status" class="kb-meta mono"></span>
+        </div>
+        <div class="scroll-list">
+          <div class="group-label">Approved Folders</div>
+          <div id="kb-roots-list" class="kb-stack"></div>
+          <div class="group-label">Search Results</div>
+          <div id="kb-search-list" class="kb-stack"></div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Audit Log -->
+      <div id="tab-audit" class="drawer-body hidden">
+        <div id="audit-list" class="scroll-list">
+          <div class="empty-note">No audit entries yet.</div>
         </div>
       </div>
 
@@ -388,6 +436,7 @@
     </section>
   </div>
 
+  <script type="module" src="/static/utility_panels.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

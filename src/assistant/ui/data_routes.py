@@ -762,3 +762,137 @@ def run_index(self, path_arg: str = "") -> dict[str, Any]:
     memory = MemoryStore(self.cfg.memory_db_path)
     try: reg, _cli = self._runtime(memory); self.set_state("EXECUTING"); return self._exec_tool(reg, "index_knowledge", {"path": path_arg} if path_arg else {})
     finally: memory.close(); self.set_state("IDLE")
+
+
+_HEALTH_CACHE_TTL_S = 5.0
+
+
+def get_system_health(self) -> dict[str, Any]:
+    """Return structured RAM/disk/GPU health cached for 5 seconds per bridge."""
+    from assistant.actions.tools import get_system_health as _collect_health
+    now = time.monotonic()
+    with self.lock:
+        cached = getattr(self, "_health_cache", None)
+        if cached is not None and (now - cached[0]) < _HEALTH_CACHE_TTL_S:
+            return copy.deepcopy(cached[1])
+    data = _collect_health(self.cfg)
+    with self.lock:
+        self._health_cache = (now, data)
+    return copy.deepcopy(data)
+
+
+def _persist_knowledge_roots(self, extra_roots: list[str]) -> None:
+    override_path = self.cfg.data_dir / "companion.json"
+    existing: dict[str, Any] = {}
+    if override_path.is_file():
+        try:
+            loaded = json.loads(override_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, json.JSONDecodeError):
+            existing = {}
+    existing.setdefault("knowledge", {})["roots"] = extra_roots
+    override_path.parent.mkdir(parents=True, exist_ok=True)
+    override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+
+def _kb_db_stats_ro(db_path: Path) -> tuple[dict[str, int], int]:
+    if not db_path.is_file():
+        return {}, 0
+    try:
+        with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            per_root = {
+                str(r[0]): int(r[1])
+                for r in conn.execute("SELECT root, COUNT(*) FROM files GROUP BY root")
+            }
+            total_entries = int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
+            return per_root, total_entries
+    except sqlite3.Error:
+        return {}, 0
+
+
+def kb_roots_payload(self) -> dict[str, Any]:
+    """Return configured knowledge roots with existence, per-root counts, and PDF support."""
+    from assistant.knowledge.index import pdf_supported
+    ws = self.cfg.workspace_root.resolve(strict=False)
+    per_root, total_entries = _kb_db_stats_ro(self.cfg.knowledge_db_path)
+    roots_out = [
+        {
+            "path": str(r),
+            "label": r.name or str(r),
+            "is_workspace": bool(i == 0 or r == ws),
+            "exists": r.is_dir(),
+            "file_count": int(per_root.get(str(r), 0)),
+        }
+        for i, r in enumerate(self.cfg.knowledge_roots)
+    ]
+    return {
+        "roots": roots_out,
+        "total_entries": total_entries,
+        "pdf_supported": pdf_supported(),
+    }
+
+
+def _sync_live_kb_roots(self, new_roots: tuple[Path, ...]) -> None:
+    for attr in ("_kb", "knowledge"):
+        kb_obj = getattr(self, attr, None)
+        if kb_obj is not None and hasattr(kb_obj, "roots"):
+            kb_obj.roots = new_roots
+
+
+def update_kb_roots(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Add or remove an extra knowledge root in data/companion.json and live Config."""
+    from assistant.config import validate_knowledge_root
+    action = str(body.get("action") or "").strip().lower()
+    raw_path = str(body.get("path") or "").strip()
+    if action not in {"add", "remove"}:
+        return 400, {"ok": False, "error": "action must be 'add' or 'remove'."}
+    if not raw_path:
+        return 400, {"ok": False, "error": "path is required."}
+    ws = self.cfg.workspace_root.resolve(strict=False)
+    cur_roots = [r.resolve(strict=False) for r in self.cfg.knowledge_roots]
+    if ws not in cur_roots:
+        cur_roots.insert(0, ws)
+    if action == "add":
+        try:
+            validated = validate_knowledge_root(raw_path)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        new_list = list(cur_roots)
+        if validated not in new_list:
+            new_list.append(validated)
+    else:
+        target = Path(raw_path).expanduser().resolve(strict=False)
+        if target == ws:
+            return 400, {"ok": False, "error": "Cannot remove workspace root."}
+        if target not in cur_roots:
+            return 404, {"ok": False, "error": f"Knowledge root not found: {raw_path}"}
+        new_list = [r for r in cur_roots if r != target]
+    extra_roots = [str(r) for r in new_list if r != ws]
+    try:
+        _persist_knowledge_roots(self, extra_roots)
+    except OSError as exc:
+        return 500, {"ok": False, "error": f"Could not save knowledge roots: {exc}"}
+    new_tuple = tuple(new_list)
+    self.cfg = _cfg_with(self.cfg, knowledge_roots=new_tuple)
+    _sync_live_kb_roots(self, new_tuple)
+    return 200, {"ok": True, **kb_roots_payload(self)}
+
+
+def kb_search(self, query: str, limit: int = 6) -> dict[str, Any]:
+    """Run FTS5 knowledge search read-only (no DB creation when missing)."""
+    from assistant.knowledge.index import KnowledgeIndex
+    q = str(query or "").strip()
+    capped = max(1, min(int(limit), 50))
+    if not q or not self.cfg.knowledge_db_path.is_file():
+        return {"query": q, "hits": []}
+    with KnowledgeIndex(self.cfg.knowledge_db_path, self.cfg.knowledge_roots) as kb:
+        return {"query": q, "hits": kb.search(q, limit=capped)}
+
+
+def get_audit(self, limit: int = 20) -> dict[str, Any]:
+    """Return recent secret-sanitized audit log entries (capped at 100)."""
+    from assistant.permissions.registry import PermissionRegistry
+    capped = max(1, min(int(limit), 100))
+    reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
+    return {"entries": reg.read_audit(limit=capped)}

@@ -5,15 +5,19 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from assistant.permissions.registry import is_sensitive_path
 
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "__pycache__", "node_modules", "models", "data", ".pytest_cache"})
-_ALLOWED_EXTS = frozenset({".py", ".md", ".txt"})
+_ALLOWED_EXTS = frozenset({".py", ".md", ".txt", ".pdf"})
 _MAX_BYTES = 256 * 1024
+_MAX_PDF_BYTES = 10 * 1024 * 1024
+_PDF_TIMEOUT_S = 15
 _CHUNK_CHARS = 800
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
@@ -96,6 +100,32 @@ def _rel(path: Path, root: Path) -> str:
 def _compact(text: str, limit: int = 180) -> str:
     flat = " ".join(text.split())
     return flat[: limit - 3] + "..." if len(flat) > limit else flat
+
+
+def pdf_supported() -> bool:
+    """Return True when native pdftotext CLI is available on PATH."""
+    return shutil.which("pdftotext") is not None
+
+
+def _extract_pdf_text(resolved: Path) -> str:
+    """Extract layout text from a PDF via native pdftotext, or return '' cleanly."""
+    pdftotext = shutil.which("pdftotext")
+    if not pdftotext:
+        return ""
+    try:
+        proc = subprocess.run(
+            [pdftotext, "-layout", str(resolved), "-"],
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=_PDF_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return (proc.stdout or "").replace("\x00", "").strip()
 
 
 def _extract_chunks(text: str) -> list[dict[str, Any]]:
@@ -193,6 +223,10 @@ class KnowledgeIndex:
         assert self._conn is not None
         return self._conn
 
+    @staticmethod
+    def pdf_supported() -> bool:
+        return pdf_supported()
+
     def index_path(self, target: str | Path | None = None) -> dict[str, int]:
         raw = self.roots[0] if target is None else Path(target).expanduser()
         raw = raw if raw.is_absolute() else self.roots[0] / raw
@@ -202,8 +236,10 @@ class KnowledgeIndex:
         if not scan_root.exists():
             raise FileNotFoundError(f"Knowledge path not found: {scan_root}")
         conn = self._conn_ok()
-        base = next(r for r in self.roots if scan_root.is_relative_to(r))
+        base = max((r for r in self.roots if scan_root.is_relative_to(r)), key=lambda r: len(r.parts))
+        is_extra = base != self.roots[0]
         existing = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files WHERE root = ?", (str(base),))}
+        has_pdf = pdf_supported()
         seen, indexed, skipped = set(), 0, 0
         for dirpath, dirnames, filenames in os.walk(scan_root, followlinks=False):
             cur = Path(dirpath)
@@ -211,26 +247,37 @@ class KnowledgeIndex:
             for name in sorted(filenames):
                 raw_file = cur / name
                 resolved = _within(raw_file, self.roots)
-                if resolved is None or _is_blocked(raw_file) or _is_blocked(resolved) or resolved.suffix.lower() not in _ALLOWED_EXTS:
+                if resolved is None or _is_blocked(raw_file) or _is_blocked(resolved):
                     continue
+                ext = resolved.suffix.lower()
+                if ext not in _ALLOWED_EXTS or (ext == ".pdf" and not has_pdf):
+                    continue
+                max_bytes = _MAX_PDF_BYTES if ext == ".pdf" else _MAX_BYTES
                 try:
                     st = resolved.stat()
-                    if not resolved.is_file() or st.st_size > _MAX_BYTES:
+                    if not resolved.is_file() or st.st_size > max_bytes:
                         continue
                 except OSError:
                     continue
-                key = _rel(resolved, base)
+                rel = _rel(resolved, base)
+                key = f"{base.name}:{rel}" if is_extra else rel
                 seen.add(key)
                 if existing.get(key) == (st.st_mtime_ns, st.st_size):
                     skipped += 1; continue
-                try:
-                    text = resolved.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    continue
-                if "\x00" in text:
-                    continue
-                ext = resolved.suffix.lower()
-                items = _extract_py(text) if ext == ".py" else (_extract_md(text) if ext == ".md" else _extract_chunks(text))
+                if ext == ".pdf":
+                    text = _extract_pdf_text(resolved)
+                    if not text:
+                        seen.discard(key)
+                        continue
+                    items = _extract_chunks(text)
+                else:
+                    try:
+                        text = resolved.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                    if "\x00" in text:
+                        continue
+                    items = _extract_py(text) if ext == ".py" else (_extract_md(text) if ext == ".md" else _extract_chunks(text))
                 conn.execute("DELETE FROM entries WHERE path = ?", (key,))
                 conn.executemany(
                     "INSERT INTO entries(path, symbol, kind, line_start, line_end, summary, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -239,12 +286,51 @@ class KnowledgeIndex:
                 conn.execute("INSERT INTO files(path, root, mtime_ns, size) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size", (key, str(base), st.st_mtime_ns, st.st_size))
                 indexed += 1
         prefix = _rel(scan_root, base)
-        removed = [p for p in existing if (scan_root == base or p == prefix or p.startswith(prefix + os.sep)) and p not in seen]
+        key_prefix = (f"{base.name}:{prefix}" if scan_root != base else f"{base.name}:") if is_extra else prefix
+        removed = [
+            p for p in existing
+            if (scan_root == base or p == key_prefix or p.startswith(key_prefix + os.sep)) and p not in seen
+        ]
         for p in removed:
             conn.execute("DELETE FROM entries WHERE path = ?", (p,))
             conn.execute("DELETE FROM files WHERE path = ?", (p,))
         conn.commit()
         return {"indexed": indexed, "skipped": skipped, "removed": len(removed), "entries": int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])}
+
+    def index_all_roots(self) -> dict[str, int]:
+        """Incrementally index every existing directory in self.roots."""
+        total_indexed = total_skipped = total_removed = roots_indexed = 0
+        for root in self.roots:
+            if not root.is_dir():
+                continue
+            res = self.index_path(root)
+            total_indexed += res["indexed"]
+            total_skipped += res["skipped"]
+            total_removed += res["removed"]
+            roots_indexed += 1
+        total_entries = int(self._conn_ok().execute("SELECT COUNT(*) FROM entries").fetchone()[0])
+        return {
+            "indexed": total_indexed,
+            "skipped": total_skipped,
+            "removed": total_removed,
+            "entries": total_entries,
+            "roots_indexed": roots_indexed,
+        }
+
+    def stats(self) -> dict[str, Any]:
+        """Return per-root file counts, total entry count, and PDF support flag."""
+        conn = self._conn_ok()
+        per_root = {
+            str(r["root"]): int(r["cnt"])
+            for r in conn.execute("SELECT root, COUNT(*) AS cnt FROM files GROUP BY root")
+        }
+        total_entries = int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])
+        return {
+            "per_root": per_root,
+            "total_files": sum(per_root.values()),
+            "total_entries": total_entries,
+            "pdf_supported": pdf_supported(),
+        }
 
     def search(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
         raw_tokens = [t for t in _TOKEN_RE.findall(_split_identifiers(query or "")) if len(t) >= 2]
