@@ -73,7 +73,7 @@ let inFlightCount = 0;
 let activeConfirmId = null;
 let pollTimer = null;
 let appliedServerUi = false;
-let openDrawerTab = null;
+let openDrawerTab = "monitor";
 
 function headers() {
   return { "Content-Type": "application/json", "X-Companion-Token": TOKEN };
@@ -143,11 +143,13 @@ function applyLifeSnapshot(life) {
   if (!life) return;
   AriaPresence.setLife(life);
   if (AriaPresence.isPortrait && AriaPresence.isPortrait()) {
-    lifeSubtitle.textContent = [life.local_time, "Portrait Focus"].filter(Boolean).join(" · ");
+    lifeSubtitle.textContent = "Portrait";
+    lifeSubtitle.title = [life.local_time, "Portrait Focus"].filter(Boolean).join(" · ");
     return;
   }
   const act = life.activity ? life.activity.charAt(0).toUpperCase() + life.activity.slice(1) : "";
-  lifeSubtitle.textContent = [life.local_time, life.place_label, act].filter(Boolean).join(" · ");
+  lifeSubtitle.textContent = life.place_label || "World";
+  lifeSubtitle.title = [life.local_time, life.place_label, act].filter(Boolean).join(" · ");
 }
 
 function setCleanView(on) {
@@ -163,6 +165,7 @@ function closeDrawer() {
 }
 
 const DRAWER_TITLES = {
+  monitor: "System Monitor",
   memory: "Saved Memories",
   learned: "Learned & Episodes",
   reminders: "Reminders",
@@ -183,10 +186,11 @@ function switchDrawerTab(tab, allowToggle = false) {
   remRefresh.classList.toggle("hidden", tab !== "reminders");
   kbRefresh.classList.toggle("hidden", tab !== "knowledge");
   auditRefresh.classList.toggle("hidden", tab !== "audit");
-  for (const name of ["memory", "learned", "reminders", "knowledge", "audit", "settings"]) {
+  for (const name of ["monitor", "memory", "learned", "reminders", "knowledge", "audit", "settings"]) {
     document.getElementById(`tab-${name}`).classList.toggle("hidden", name !== tab);
   }
-  if (tab === "memory") loadMemories();
+  if (tab === "monitor") utilityPanels.refreshHealth();
+  else if (tab === "memory") loadMemories();
   else if (tab === "learned") loadLearning();
   else if (tab === "reminders") loadReminders();
   else if (tab === "knowledge") utilityPanels.loadKbRoots();
@@ -1260,6 +1264,7 @@ confirmDeny.addEventListener("click", () => resolveConfirm(false));
 cleanViewBtn.addEventListener("click", () => setCleanView(true));
 restoreUiBtn.addEventListener("click", () => setCleanView(false));
 drawerClose.addEventListener("click", closeDrawer);
+document.getElementById("health-pill")?.addEventListener("click", () => switchDrawerTab("monitor", true));
 document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab, true)));
 settingsCtrl.bind();
 document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x.dataset.think === thinkMode));

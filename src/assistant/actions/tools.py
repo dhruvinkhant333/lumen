@@ -107,6 +107,7 @@ def get_system_health(config: Config) -> dict[str, Any]:
         "vram_total_mib": None,
         "temp_c": None,
         "throttled": False,
+        "state_label": "unavailable",
         "warning": "",
     }
     rc, out, _err = _run_cmd([
@@ -123,8 +124,10 @@ def get_system_health(config: Config) -> dict[str, Any]:
             vram_used = _parse_int_metric(cols[2])
             vram_total = _parse_int_metric(cols[3])
             temp_c = _parse_int_metric(cols[4])
-            throttled = pstate == "P5" or (mem_clk is not None and mem_clk <= 810)
-            warning = "GPU throttled/low-clock (P5 or <=810 MHz memory clock)." if throttled else ""
+            # P8 is normal NVIDIA idle power-saving; flag throttle only on P5 or low mem clock while active.
+            throttled = pstate == "P5" or (pstate != "P8" and mem_clk is not None and mem_clk <= 810)
+            state_label = "throttled" if throttled else ("idle" if pstate == "P8" else "active")
+            warning = "GPU throttled/low-clock (P5 or <=810 MHz memory clock while active)." if throttled else ""
             gpu = {
                 "available": True,
                 "pstate": pstate,
@@ -133,6 +136,7 @@ def get_system_health(config: Config) -> dict[str, Any]:
                 "vram_total_mib": vram_total,
                 "temp_c": temp_c,
                 "throttled": throttled,
+                "state_label": state_label,
                 "warning": warning,
             }
     return {"ram": ram, "disk": disk, "gpu": gpu}

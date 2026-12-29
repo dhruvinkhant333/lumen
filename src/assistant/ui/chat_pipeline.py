@@ -14,7 +14,7 @@ from assistant.life.vibe import analyze_turn_vibe, build_expression_timeline, fo
 from assistant.memory.learning import build_learning_context
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
-from assistant.ui.envelope import StreamingEnvelopeParser, TURN_ENVELOPE_SCHEMA, build_envelope_instruction
+from assistant.ui.envelope import StreamingEnvelopeParser, TURN_ENVELOPE_SCHEMA, build_envelope_instruction, match_gesture_stem
 from assistant.ui.expression_policy import (
     _EXPR_BUF_PREFIXES,
     _META_LEAK_RE,
@@ -954,10 +954,22 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 if req_expr else ""
             )
         )
-        unrigged_note = (
-            " Do NOT pretend to do this arm/hand action; playfully say hand animations aren't rigged yet in 1 short sentence without repeating earlier closers."
-            if is_unrigged else ""
-        )
+        gesture_stem = (match_gesture_stem(effective_msg) or match_gesture_stem(message)) if is_unrigged else None
+        unrigged_note = ""
+        if is_unrigged:
+            installed_stems = {
+                Path(name).stem.lower().replace("-", "_")
+                for name in self.life.entities.list_animations(ent_id)
+            }
+            if gesture_stem and gesture_stem in installed_stems:
+                # Matching .vrma clip exists on disk — lift the unrigged guard automatically.
+                unrigged_note = ""
+            else:
+                clip_label = (gesture_stem or "that gesture").replace("_", " ")
+                unrigged_note = (
+                    f' Do NOT pretend to do this arm/hand action; the "{clip_label}" gesture clip is NOT loaded on disk yet. '
+                    "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
+                )
         turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + req_expr_note + unrigged_note
         prompt_history = _dedup_history_for_prompt(history)
         msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *prompt_history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]

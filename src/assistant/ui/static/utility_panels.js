@@ -1,4 +1,5 @@
-/** Daily utility dashboard panels: Health pill, Knowledge, Audit, Memory filter. */
+/** Daily utility dashboard panels: Health pill, Monitor rings, Knowledge, Audit, Memory filter. */
+import { createTelemetryMonitor } from "/static/telemetry_rings.js";
 
 const csrfToken = () => document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const authHeaders = () => ({ "Content-Type": "application/json", "X-Companion-Token": csrfToken() });
@@ -29,7 +30,8 @@ async function copyText(text, btn) {
 
 export function createUtilityPanels({ runConfirmedAction } = {}) {
   const $ = (id) => document.getElementById(id);
-  const healthPill = $("health-pill"), kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge");
+  const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-card"));
+  const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge");
   const kbReindexBtn = $("kb-reindex-btn"), kbRefreshBtn = $("kb-refresh"), kbRootsList = $("kb-roots-list");
   const kbAddForm = $("kb-add-form"), kbAddInput = $("kb-add-input"), kbAddError = $("kb-add-error");
   const kbSearchInput = $("kb-search-input"), kbSearchStatus = $("kb-search-status"), kbSearchList = $("kb-search-list");
@@ -43,14 +45,20 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
       const res = await fetch("/api/system/health", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const h = await res.json();
+      monitor.update(h);
       const gpu = h.gpu || {}, ram = h.ram || {}, disk = h.disk || {};
       const ramTip = Number.isFinite(ram.used_mb) && Number.isFinite(ram.total_mb) ? `RAM ${fmtGb(ram.used_mb)}/${fmtGb(ram.total_mb)}G` : `RAM ${ram.summary || "n/a"}`;
       const diskTip = disk.avail ? `Disk ${disk.avail} free` : `Disk ${disk.summary || "n/a"}`;
-      healthPill.classList.remove("throttled", "offline");
+      healthPill.classList.remove("throttled", "idle", "offline");
       if (gpu.available && gpu.throttled) {
         healthPill.classList.add("throttled");
-        healthPill.textContent = gpu.pstate === "P5" || gpu.mem_clk_mhz === 810 ? "GPU P5/810MHz!" : `GPU ${gpu.pstate || "LOW"}/${gpu.mem_clk_mhz ?? "?"}MHz!`;
+        healthPill.textContent = `${gpu.pstate || "P5"} Throttled!`;
         healthPill.title = `${gpu.warning || "GPU clock throttled."} | ${ramTip} | ${diskTip}`;
+      } else if (gpu.available && (gpu.state_label === "idle" || gpu.pstate === "P8")) {
+        const temp = Number.isFinite(gpu.temp_c) ? ` · ${gpu.temp_c}°C` : "";
+        healthPill.classList.add("idle");
+        healthPill.textContent = `P8 Idle${temp}`;
+        healthPill.title = `VRAM ${fmtGb(gpu.vram_used_mib)}/${fmtGb(gpu.vram_total_mib)}G · ${gpu.mem_clk_mhz ?? "?"}MHz | ${ramTip} | ${diskTip}`;
       } else if (gpu.available) {
         const temp = Number.isFinite(gpu.temp_c) ? ` · ${gpu.temp_c}°C` : "";
         healthPill.textContent = `VRAM ${fmtGb(gpu.vram_used_mib)}/${fmtGb(gpu.vram_total_mib)}G${temp}`;
@@ -61,7 +69,8 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
         healthPill.title = `No GPU detected | ${ramTip} | ${diskTip}`;
       }
     } catch (_e) {
-      healthPill.classList.remove("throttled");
+      monitor.setOffline();
+      healthPill.classList.remove("throttled", "idle");
       healthPill.classList.add("offline");
       healthPill.textContent = "Health n/a";
       healthPill.title = "System health endpoint unavailable";

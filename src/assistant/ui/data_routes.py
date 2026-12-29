@@ -890,6 +890,26 @@ def kb_search(self, query: str, limit: int = 6) -> dict[str, Any]:
         return {"query": q, "hits": kb.search(q, limit=capped)}
 
 
+def get_capabilities(self) -> dict[str, Any]:
+    """Return live runtime capabilities including installed .vrma animations."""
+    ent = self.active_entity()
+    vc, _skip = _entity_voice_cfg(self.cfg, ent)
+    eff_prov = _resolve_tts_provider(vc, "en")
+    anims = self.life.entities.list_animations(ent["id"])
+    return {
+        "entity_id": ent["id"],
+        "animations": anims,
+        "tts_provider": eff_prov,
+        "stt_model": self.cfg.whisper_model,
+        "stage_mode": self.cfg.ui_stage_mode,
+        "features": {
+            "worlds_3d": bool(self.cfg.feature_worlds_3d),
+            "life_routines": bool(self.cfg.feature_life_routines),
+            "auto_lessons": bool(self.cfg.feature_auto_lessons),
+        },
+    }
+
+
 def get_audit(self, limit: int = 20) -> dict[str, Any]:
     """Return recent secret-sanitized audit log entries (capped at 100)."""
     from assistant.permissions.registry import PermissionRegistry

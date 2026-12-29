@@ -24,8 +24,8 @@
 </head>
 <body>
   <div class="app-shell" id="app-shell">
-    <!-- Full-viewport 2.5D Living Room Stage -->
-    <div id="room-stage" class="room-stage" data-state="IDLE" aria-label="Aria living room"></div>
+    <!-- Zone C (Center): Full-viewport unobstructed stage -->
+    <div id="room-stage" class="room-stage" data-state="IDLE" aria-label="Aria stage"></div>
 
     <!-- Restore pill visible only in Clean View -->
     <button type="button" id="restore-ui-btn" class="restore-pill glass-panel liquid-glass" aria-label="Exit Clean View">
@@ -89,50 +89,89 @@
       </div>
     </div>
 
-    <!-- Left floating Liquid Glass HUD & Controls (20px grid) -->
-    <header class="presence-hud glass-panel liquid-glass" aria-label="Presence and controls">
-      <div class="hud-top">
-        <div class="hud-identity">
-          <span id="brand-dot" class="brand-dot" data-accent="amber" aria-hidden="true"></span>
-          <span id="brand-name" class="brand-name">Aria</span>
-          <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
-          <span id="health-pill" class="health-pill mono" title="System health loading...">Health…</span>
-          <span id="entity-quick-bar" class="entity-quick-bar" aria-label="Switch companion"></span>
-        </div>
-        <div id="life-subtitle" class="life-subtitle">Loading room state...</div>
-      </div>
-      <nav class="hud-actions" aria-label="Panels and actions">
-        <button type="button" class="hud-btn" data-drawer-tab="memory">Memory</button>
-        <button type="button" class="hud-btn" data-drawer-tab="learned">Learned</button>
-        <button type="button" class="hud-btn" data-drawer-tab="reminders">
-          Reminders <span id="rem-badge" class="count-badge hidden">0</span>
-        </button>
-        <button type="button" class="hud-btn" data-drawer-tab="knowledge">Knowledge</button>
-        <button type="button" class="hud-btn" data-drawer-tab="audit">Audit</button>
-        <button type="button" class="hud-btn" data-drawer-tab="settings" title="Settings (Glass, Worlds, Assistant)">Settings</button>
-        <span class="hud-sep" aria-hidden="true"></span>
-        <button type="button" id="new-chat-btn" class="hud-btn">New Chat</button>
-        <button type="button" id="clean-view-btn" class="hud-btn" title="Hide side panel for unobstructed view">Clean View</button>
-      </nav>
+    <!-- Zone A: Ultra-Slim Floating Top Pill (height <= 38px, zero overlap with Aria) -->
+    <header id="top-pill" class="presence-hud top-pill glass-panel liquid-glass" aria-label="Presence and controls">
+      <span id="brand-dot" class="brand-dot" data-accent="amber" aria-hidden="true"></span>
+      <span id="brand-name" class="brand-name">Aria</span>
+      <span class="pill-sep" aria-hidden="true">·</span>
+      <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
+      <span id="life-subtitle" class="stage-badge" title="Stage mode">Portrait</span>
+      <span id="entity-quick-bar" class="entity-quick-bar hidden" aria-label="Switch companion"></span>
+      <button type="button" id="health-pill" class="health-pill mono" title="System health loading...">Health…</button>
+      <span class="hud-sep" aria-hidden="true"></span>
+      <button type="button" id="new-chat-btn" class="top-pill-btn">New Chat</button>
+      <button type="button" id="clean-view-btn" class="top-pill-btn" title="Hide side panels for unobstructed view">Clean View</button>
     </header>
 
-    <!-- Floating Left Liquid Glass Drawer (single header, zero duplicate tabs) -->
-    <aside id="glass-drawer" class="glass-drawer glass-panel liquid-glass hidden" aria-label="Side drawer">
+    <!-- Zone B: Left Collapsible Glass Rail (52px icon strip) -->
+    <nav id="left-rail" class="left-rail glass-panel liquid-glass" aria-label="Tool rail">
+      <button type="button" class="rail-btn active" data-drawer-tab="monitor" title="Monitor" aria-label="Monitor">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12h4l3-7 4 14 3-7h4"></path>
+        </svg>
+      </button>
+      <button type="button" class="rail-btn" data-drawer-tab="knowledge" title="Knowledge" aria-label="Knowledge">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+      </button>
+      <button type="button" class="rail-btn" data-drawer-tab="memory" title="Memory" aria-label="Memory">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.54"></path>
+          <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.54"></path>
+        </svg>
+      </button>
+      <button type="button" class="rail-btn" data-drawer-tab="reminders" title="Reminders" aria-label="Reminders">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+        <span id="rem-badge" class="rail-badge hidden">0</span>
+      </button>
+      <button type="button" class="rail-btn" data-drawer-tab="learned" title="Learned" aria-label="Learned">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2z"></path>
+          <line x1="9" y1="21" x2="15" y2="21"></line>
+        </svg>
+      </button>
+      <button type="button" class="rail-btn" data-drawer-tab="audit" title="Audit" aria-label="Audit">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+      </button>
+      <span class="rail-spacer" aria-hidden="true"></span>
+      <button type="button" class="rail-btn" data-drawer-tab="settings" title="Settings (Glass, Worlds, Assistant)" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </nav>
+
+    <!-- Zone B: Floating Left Glass Card beside icon rail (max 265px) -->
+    <aside id="glass-drawer" class="glass-drawer glass-panel liquid-glass" aria-label="Side drawer">
       <div class="drawer-head">
-        <span id="drawer-title" class="drawer-title">Saved Memories</span>
+        <span id="drawer-title" class="drawer-title">System Monitor</span>
         <div class="panel-actions">
-          <button type="button" id="mem-add-toggle" class="icon-btn" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
-          <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
-          <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect Now</button>
+          <button type="button" id="mem-add-toggle" class="icon-btn hidden" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
+          <button type="button" id="mem-refresh" class="icon-btn hidden" title="Refresh memories" aria-label="Refresh memories">↻</button>
+          <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect</button>
           <button type="button" id="rem-refresh" class="icon-btn hidden" title="Refresh reminders" aria-label="Refresh reminders">↻</button>
           <button type="button" id="kb-refresh" class="icon-btn hidden" title="Refresh knowledge roots" aria-label="Refresh knowledge roots">↻</button>
           <button type="button" id="audit-refresh" class="icon-btn hidden" title="Refresh audit log" aria-label="Refresh audit log">↻</button>
-          <button type="button" id="drawer-close" class="icon-btn" title="Close drawer" aria-label="Close drawer">×</button>
+          <button type="button" id="drawer-close" class="icon-btn" title="Collapse panel" aria-label="Collapse panel">×</button>
         </div>
       </div>
 
-      <!-- Tab 1: Memory -->
-      <div id="tab-memory" class="drawer-body">
+      <!-- Default Tab: System Monitor Glass Tile -->
+      <div id="tab-monitor" class="drawer-body">
+        <div id="monitor-card" class="monitor-card"></div>
+      </div>
+
+      <!-- Tab: Memory -->
+      <div id="tab-memory" class="drawer-body hidden">
         <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
           <select id="mem-add-cat" aria-label="Memory category">
             <option value="preferences">preferences</option>
@@ -162,7 +201,7 @@
         </div>
       </div>
 
-      <!-- Tab 2: Learned -->
+      <!-- Tab: Learned -->
       <div id="tab-learned" class="drawer-body hidden">
         <div id="reflect-status" class="reflect-status hidden"></div>
         <div id="learned-list" class="scroll-list">
@@ -170,19 +209,19 @@
         </div>
       </div>
 
-      <!-- Tab 3: Reminders -->
+      <!-- Tab: Reminders -->
       <div id="tab-reminders" class="drawer-body hidden">
         <div id="reminder-list" class="scroll-list">
           <div class="empty-note">No pending reminders.</div>
         </div>
       </div>
 
-      <!-- Tab 4: Knowledge & Folders -->
+      <!-- Tab: Knowledge & Folders -->
       <div id="tab-knowledge" class="drawer-body hidden">
         <div class="kb-status-row">
           <span id="kb-pdf-badge" class="tag-chip mono">PDF: Off</span>
           <span id="kb-meta" class="kb-meta mono">0 entries</span>
-          <button type="button" id="kb-reindex-btn" class="hud-btn accent-btn">Re-index All</button>
+          <button type="button" id="kb-reindex-btn" class="hud-btn accent-btn">Re-index</button>
         </div>
         <form id="kb-add-form" class="kb-add-form" autocomplete="off">
           <input id="kb-add-input" type="text" placeholder="Add folder path..." aria-label="Add knowledge folder path" />
@@ -190,7 +229,7 @@
         </form>
         <div id="kb-add-error" class="apps-error hidden" role="alert"></div>
         <div class="kb-search-wrap">
-          <input id="kb-search-input" type="search" placeholder="Search indexed files &amp; PDFs..." aria-label="Search knowledge base" />
+          <input id="kb-search-input" type="search" placeholder="Search files &amp; PDFs..." aria-label="Search knowledge base" />
           <span id="kb-search-status" class="kb-meta mono"></span>
         </div>
         <div class="scroll-list">
@@ -201,14 +240,14 @@
         </div>
       </div>
 
-      <!-- Tab 5: Audit Log -->
+      <!-- Tab: Audit Log -->
       <div id="tab-audit" class="drawer-body hidden">
         <div id="audit-list" class="scroll-list">
           <div class="empty-note">No audit entries yet.</div>
         </div>
       </div>
 
-      <!-- Tab 4: Unified Settings (Glass / Worlds / Assistant) -->
+      <!-- Tab: Unified Settings (Glass / Worlds / Assistant) -->
       <div id="tab-settings" class="drawer-body hidden">
         <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
           <button type="button" class="mini-seg active" data-settings-sub="glass">Glass</button>
@@ -256,7 +295,6 @@
         </div>
 
         <div id="settings-worlds" class="settings-pane hidden">
-          <!-- Level 1: Clean switch view -->
           <div id="worlds-level-switch" class="worlds-level">
             <div class="settings-row">
               <span>Stage</span>
@@ -284,7 +322,6 @@
             </div>
           </div>
 
-          <!-- Level 2: Edit Scene sub-view -->
           <div id="worlds-level-edit" class="worlds-level hidden">
             <button type="button" id="world-edit-back" class="drawer-back-btn">← Back</button>
             <div id="world-edit-title" class="settings-section-label">Edit Scene</div>
@@ -394,7 +431,7 @@
       </div>
     </aside>
 
-    <!-- Right floating Liquid Glass Chat Panel (20px grid) -->
+    <!-- Zone C (Right): Translucent Glass Chat Dock (~330-350px) -->
     <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
       <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
         <div class="welcome-card">
@@ -416,6 +453,9 @@
         </div>
         <pre id="confirm-preview" class="approval-preview mono"></pre>
       </div>
+
+      <!-- Reserved compact slot for future M17 Barge-In Stop & M18 Hybrid Local/Cloud/Vision controls -->
+      <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls"></div>
 
       <form id="chat-form" class="composer-wrap" autocomplete="off">
         <div class="command-pill compact-composer">
