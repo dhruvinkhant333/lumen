@@ -6,7 +6,6 @@ import * as THREE from "three";
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const CROSSFADE_S = 0.35;
-const KNOWN_VRMA = new Set(["idle", "walk", "sit", "talk", "think", "wave"]);
 const FINGER_BONES = [
   "leftIndexProximal", "leftIndexIntermediate", "leftMiddleProximal", "leftMiddleIntermediate",
   "leftRingProximal", "leftRingIntermediate", "leftLittleProximal", "leftLittleIntermediate",
@@ -26,16 +25,8 @@ const POSTURE_ALIASES = {
   standing_focused: "standing_window", relaxed_upright: "standing_window",
 };
 const STATES = new Set(["idle", "listening", "thinking", "speaking", "greeting"]);
-const normPosture = (raw) => {
-  const k = String(raw || "at_desk").toLowerCase();
-  return POSTURE_BASES[k] ? k : (POSTURE_ALIASES[k] || "at_desk");
-};
-const setRot = (node, x, y, z, k) => {
-  if (!node) return;
-  node.rotation.x = lerp(node.rotation.x, x, k);
-  node.rotation.y = lerp(node.rotation.y, y, k);
-  node.rotation.z = lerp(node.rotation.z, z, k);
-};
+const normPosture = (raw) => { const k = String(raw || "at_desk").toLowerCase(); return POSTURE_BASES[k] ? k : (POSTURE_ALIASES[k] || "at_desk"); };
+const setRot = (node, x, y, z, k) => { if (!node) return; node.rotation.x = lerp(node.rotation.x, x, k); node.rotation.y = lerp(node.rotation.y, y, k); node.rotation.z = lerp(node.rotation.z, z, k); };
 
 export class VRMMotionController {
   constructor() {
@@ -54,8 +45,17 @@ export class VRMMotionController {
     if (this._mixer) this._actions.set(key, this._mixer.clipAction(clip));
   }
   hasCustomClip(state) { return this._clips.has(String(state || "").toLowerCase()); }
+  hasActiveClip() { return Boolean(this._curAction && this._curKey); }
   getClip(state) { return this._clips.get(String(state || "").toLowerCase()) || null; }
-
+  playClipByStem(stem) {
+    const key = String(stem || "").toLowerCase().replace(/\.vrma$/i, "");
+    if (!key || !this._clips.has(key) || !this._mixer) return false;
+    const act = this._actions.get(key) || this._mixer.clipAction(this._clips.get(key));
+    this._actions.set(key, act);
+    if (this._curAction && this._curAction !== act) this._curAction.fadeOut(CROSSFADE_S);
+    act.reset().fadeIn(CROSSFADE_S).play(); this._curAction = act; this._curKey = key;
+    return true;
+  }
   async loadVrmaClips(entityId, vrm) {
     if (!vrm?.scene || !entityId) return 0;
     this._mixer = this._mixer || new THREE.AnimationMixer(vrm.scene);
@@ -64,7 +64,7 @@ export class VRMMotionController {
       const res = await fetch(`/api/entities/${encodeURIComponent(entityId)}/animations`, { cache: "no-store" });
       if (!res.ok) return 0;
       const files = (await res.json())?.animations;
-      wanted = Array.isArray(files) ? files.filter((f) => typeof f === "string" && f.toLowerCase().endsWith(".vrma") && KNOWN_VRMA.has(f.slice(0, -5).toLowerCase())) : [];
+      wanted = Array.isArray(files) ? files.filter((f) => typeof f === "string" && /^[a-z0-9_-]+\.vrma$/i.test(f)) : [];
     } catch (_e) { return 0; }
     if (!wanted.length) return 0;
     let GLTFLoader, VRMAnimationLoaderPlugin, createVRMAnimationClip;
@@ -124,13 +124,7 @@ export class VRMMotionController {
 
     const clipKey = this._pickClipKey(activeState);
     if (clipKey && this._mixer) {
-      if (clipKey !== this._curKey) {
-        const nextAct = this._actions.get(clipKey) || this._mixer.clipAction(this._clips.get(clipKey));
-        this._actions.set(clipKey, nextAct);
-        if (this._curAction && this._curAction !== nextAct) this._curAction.fadeOut(CROSSFADE_S);
-        nextAct.reset().fadeIn(CROSSFADE_S).play();
-        this._curAction = nextAct; this._curKey = clipKey;
-      }
+      if (clipKey !== this._curKey) this.playClipByStem(clipKey);
       this._mixer.update(step);
       if (head) head.rotation.z = lerp(head.rotation.z, this._headTilt, clamp(step * 6.0, 0.05, 0.4));
       return;
@@ -168,7 +162,7 @@ export class VRMMotionController {
 
     if (activeState === "listening" || (this._typing && activeState === "idle")) {
       const lean = activeState === "listening" ? 0.068 : 0.052;
-      spineX += lean; headX -= 0.032; headZ += activeState === "listening" ? 0.088 : 0.064; lElbow += 0.12; rElbow += 0.12;
+      spineX += lean; headX -= 0.032 - (activeState === "listening" ? Math.sin(t * 2.2) * 0.022 : 0); headZ += activeState === "listening" ? 0.088 : 0.064; lElbow += 0.12; rElbow += 0.12;
     } else if (activeState === "thinking") {
       const ponder = Math.sin(t * 1.15), drift = Math.cos(t * 0.78);
       spineX += 0.032 + breath * 0.014; headX -= 0.082 + ponder * 0.026; headY -= 0.092 + drift * 0.045; headZ += 0.135 + ponder * 0.028;

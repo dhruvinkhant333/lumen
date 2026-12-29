@@ -307,6 +307,9 @@ class PresenceController {
   triggerReaction(durationMs = 3000) {
     if (this._vrm && typeof this._vrm.triggerReaction === "function") this._vrm.triggerReaction(durationMs);
   }
+  playAnimationClip(stem) {
+    return this._vrm && typeof this._vrm.playAnimationClip === "function" ? this._vrm.playAnimationClip(stem) : false;
+  }
   setViewMode(mode, opts = {}) {
     const clean = String(mode || "room").toLowerCase() === "closeup" ? "closeup" : "room";
     if (this._root) this._root.dataset.view = clean;

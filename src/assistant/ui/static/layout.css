@@ -880,3 +880,11 @@ button, input, textarea, select {
 .audit-detail { font-size: 10.5px; color: var(--muted); word-break: break-word; }
 .audit-ok { color: var(--accent); border-color: rgba(125, 211, 252, 0.35); background: var(--accent-soft); }
 .audit-err { color: var(--danger); border-color: rgba(252, 165, 165, 0.4); background: rgba(252, 165, 165, 0.14); }
+
+/* Milestone 16B: Wrap long snake_case tags cleanly inside left drawer cards */
+.glass-drawer .tag-chip,
+.glass-drawer .item-meta {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
