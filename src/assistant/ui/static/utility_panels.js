@@ -32,7 +32,7 @@ async function copyText(text, btn) {
 export function createUtilityPanels({ runConfirmedAction } = {}) {
   const $ = (id) => document.getElementById(id);
   const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-body") || $("monitor-card"));
-  const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge");
+  const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge"), kbSemanticBadge = $("kb-semantic-badge");
   const kbReindexBtn = $("kb-reindex-btn"), kbRefreshBtn = $("kb-refresh"), kbRootsList = $("kb-roots-list");
   const kbAddForm = $("kb-add-form"), kbAddInput = $("kb-add-input"), kbAddError = $("kb-add-error");
   const kbSearchInput = $("kb-search-input"), kbSearchStatus = $("kb-search-status"), kbSearchList = $("kb-search-list");
@@ -105,6 +105,13 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
       const ok = Boolean(data.pdf_supported);
       kbPdfBadge.textContent = ok ? "PDF: Ready" : "PDF: Off";
       kbPdfBadge.classList.toggle("pdf-ok", ok);
+    }
+    if (kbSemanticBadge) {
+      const sem = data.semantic || {};
+      const on = Boolean(sem.enabled && sem.available);
+      kbSemanticBadge.textContent = on ? `Semantic: On (${sem.vector_count ?? 0} vecs)` : "Semantic: FTS5 only";
+      kbSemanticBadge.title = sem.model ? `${sem.model}${sem.reason ? ` — ${sem.reason}` : ""}` : (sem.reason || "");
+      kbSemanticBadge.classList.toggle("pdf-ok", on);
     }
     if (kbMeta) kbMeta.textContent = `${data.total_entries ?? 0} entries`;
     kbRootsList.textContent = "";

@@ -179,6 +179,8 @@ class Config:
         default_factory=lambda: _clone_worlds(DEFAULT_LIFE_WORLDS)
     )
     knowledge_roots: tuple[Path, ...] = ()
+    knowledge_semantic_enabled: bool = True
+    knowledge_semantic_model: str = "BAAI/bge-small-en-v1.5"
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
@@ -338,6 +340,10 @@ class Config:
         for fk, fattr in (("worlds_3d", "feature_worlds_3d"), ("life_routines", "feature_life_routines"), ("auto_lessons", "feature_auto_lessons")):
             if isinstance(merged["features"].get(fk), bool):
                 object.__setattr__(self, fattr, merged["features"][fk])
+        if isinstance(merged["knowledge"].get("semantic_enabled"), bool):
+            object.__setattr__(self, "knowledge_semantic_enabled", merged["knowledge"]["semantic_enabled"])
+        if isinstance(merged["knowledge"].get("semantic_model"), str) and merged["knowledge"]["semantic_model"].strip():
+            object.__setattr__(self, "knowledge_semantic_model", merged["knowledge"]["semantic_model"].strip())
         raw_kb_roots = merged["knowledge"].get("roots")
         return [r.strip() for r in raw_kb_roots if isinstance(r, str) and r.strip()] if isinstance(raw_kb_roots, list) else []
 

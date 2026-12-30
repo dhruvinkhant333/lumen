@@ -128,12 +128,12 @@ class TaskCenter:
         self._executor.submit(_runner)
         return job
 
-    def submit_kb_reindex(self, kb_db_path: Path, roots: tuple[Path, ...] | list[Path]) -> dict[str, Any]:
+    def submit_kb_reindex(self, kb_db_path: Path, roots: tuple[Path, ...] | list[Path], *, semantic_enabled: bool = True, semantic_model: str = "BAAI/bge-small-en-v1.5") -> dict[str, Any]:
         """Run KnowledgeIndex.index_all_roots() in the background."""
         from assistant.knowledge.index import KnowledgeIndex
 
         def _run() -> dict[str, int]:
-            with KnowledgeIndex(kb_db_path, tuple(roots)) as kb:
+            with KnowledgeIndex(kb_db_path, tuple(roots), semantic_enabled=semantic_enabled, semantic_model=semantic_model) as kb:
                 return kb.index_all_roots()
 
         return self.submit("kb_reindex", _run, label="Re-index knowledge base", formatter=_fmt_kb_summary)

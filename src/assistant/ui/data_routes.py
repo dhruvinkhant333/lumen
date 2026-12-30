@@ -796,9 +796,9 @@ def _persist_knowledge_roots(self, extra_roots: list[str]) -> None:
     override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
 
 
-def _kb_db_stats_ro(db_path: Path) -> tuple[dict[str, int], int]:
+def _kb_db_stats_ro(db_path: Path) -> tuple[dict[str, int], int, int]:
     if not db_path.is_file():
-        return {}, 0
+        return {}, 0, 0
     try:
         with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
             per_root = {
@@ -806,16 +806,19 @@ def _kb_db_stats_ro(db_path: Path) -> tuple[dict[str, int], int]:
                 for r in conn.execute("SELECT root, COUNT(*) FROM files GROUP BY root")
             }
             total_entries = int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
-            return per_root, total_entries
+            has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_vectors'").fetchone()
+            vec_count = int((conn.execute("SELECT COUNT(*) FROM knowledge_vectors").fetchone() or (0,))[0]) if has_vec else 0
+            return per_root, total_entries, vec_count
     except sqlite3.Error:
-        return {}, 0
+        return {}, 0, 0
 
 
 def kb_roots_payload(self) -> dict[str, Any]:
-    """Return configured knowledge roots with existence, per-root counts, and PDF support."""
+    """Return configured knowledge roots with existence, per-root counts, PDF, and semantic status."""
     from assistant.knowledge.index import pdf_supported
+    from assistant.knowledge.semantic import semantic_status
     ws = self.cfg.workspace_root.resolve(strict=False)
-    per_root, total_entries = _kb_db_stats_ro(self.cfg.knowledge_db_path)
+    per_root, total_entries, vec_count = _kb_db_stats_ro(self.cfg.knowledge_db_path)
     roots_out = [
         {
             "path": str(r),
@@ -826,10 +829,13 @@ def kb_roots_payload(self) -> dict[str, Any]:
         }
         for i, r in enumerate(self.cfg.knowledge_roots)
     ]
+    sem = semantic_status(enabled=self.cfg.knowledge_semantic_enabled, model_name=self.cfg.knowledge_semantic_model)
+    sem["vector_count"] = vec_count
     return {
         "roots": roots_out,
         "total_entries": total_entries,
         "pdf_supported": pdf_supported(),
+        "semantic": sem,
     }
 
 
@@ -886,7 +892,11 @@ def kb_search(self, query: str, limit: int = 6) -> dict[str, Any]:
     capped = max(1, min(int(limit), 50))
     if not q or not self.cfg.knowledge_db_path.is_file():
         return {"query": q, "hits": []}
-    with KnowledgeIndex(self.cfg.knowledge_db_path, self.cfg.knowledge_roots) as kb:
+    with KnowledgeIndex(
+        self.cfg.knowledge_db_path, self.cfg.knowledge_roots,
+        semantic_enabled=self.cfg.knowledge_semantic_enabled,
+        semantic_model=self.cfg.knowledge_semantic_model,
+    ) as kb:
         return {"query": q, "hits": kb.search(q, limit=capped)}
 
 
@@ -1021,7 +1031,11 @@ def submit_job(self, kind: str) -> tuple[int, dict[str, Any]]:
         else:
             audit_dec = f"allowed_{tier}"
         reg.log_audit("index_knowledge", "confirm_write", {"async": True}, audit_dec, "ok", "queued")
-        job = self.task_center.submit_kb_reindex(self.cfg.knowledge_db_path, self.cfg.knowledge_roots)
+        job = self.task_center.submit_kb_reindex(
+            self.cfg.knowledge_db_path, self.cfg.knowledge_roots,
+            semantic_enabled=self.cfg.knowledge_semantic_enabled,
+            semantic_model=self.cfg.knowledge_semantic_model,
+        )
         return 202, {"ok": True, "id": job["id"], "job": job}
     if clean == "session_reflect":
         job = self.task_center.submit_session_reflect(self.reflect_current_session)

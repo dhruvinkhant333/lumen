@@ -8,9 +8,22 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+from assistant.knowledge.semantic import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_RRF_K,
+    DEFAULT_SEMANTIC_MODEL,
+    DEFAULT_SIM_FLOOR,
+    EmbedFn,
+    cosine_scores,
+    embed_texts,
+    pack_vector,
+    rrf_merge,
+    semantic_status,
+)
 from assistant.permissions.registry import is_sensitive_path
 
 _SKIP_DIRS = frozenset({".git", ".venv", "venv", "__pycache__", "node_modules", "models", "data", ".pytest_cache"})
@@ -70,6 +83,13 @@ _SCHEMA = (
     "CREATE TRIGGER IF NOT EXISTS entries_ai AFTER INSERT ON entries BEGIN INSERT INTO entries_fts(rowid, path, symbol, kind, summary, search_text) VALUES (new.id, new.path, new.symbol, new.kind, new.summary, new.search_text); END;"
     "CREATE TRIGGER IF NOT EXISTS entries_ad AFTER DELETE ON entries BEGIN INSERT INTO entries_fts(entries_fts, rowid, path, symbol, kind, summary, search_text) VALUES ('delete', old.id, old.path, old.symbol, old.kind, old.summary, old.search_text); END;"
     "CREATE TRIGGER IF NOT EXISTS entries_au AFTER UPDATE ON entries BEGIN INSERT INTO entries_fts(entries_fts, rowid, path, symbol, kind, summary, search_text) VALUES ('delete', old.id, old.path, old.symbol, old.kind, old.summary, old.search_text); INSERT INTO entries_fts(rowid, path, symbol, kind, summary, search_text) VALUES (new.id, new.path, new.symbol, new.kind, new.summary, new.search_text); END;"
+)
+_SCHEMA_VECTORS = (
+    "CREATE TABLE IF NOT EXISTS knowledge_vectors ("
+    "entry_key TEXT PRIMARY KEY, path TEXT NOT NULL, line_start INTEGER NOT NULL, "
+    "line_end INTEGER NOT NULL, symbol TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chunk', "
+    "snippet TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL);"
+    "CREATE INDEX IF NOT EXISTS idx_kv_path ON knowledge_vectors(path);"
 )
 
 def _split_identifiers(text: str) -> str:
@@ -191,11 +211,22 @@ def _extract_py(text: str) -> list[dict[str, Any]]:
 class KnowledgeIndex:
     """Incremental SQLite FTS5 knowledge index scoped to approved roots."""
 
-    def __init__(self, db_path: Path, roots: list[Path] | tuple[Path, ...]) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        roots: list[Path] | tuple[Path, ...],
+        *,
+        semantic_enabled: bool = True,
+        semantic_model: str = DEFAULT_SEMANTIC_MODEL,
+        embedder: EmbedFn | None = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.roots = tuple(dict.fromkeys(Path(r).expanduser().resolve(strict=False) for r in roots))
         if not self.roots:
             raise ValueError("At least one approved knowledge root is required.")
+        self.semantic_enabled = bool(semantic_enabled)
+        self.semantic_model = str(semantic_model or DEFAULT_SEMANTIC_MODEL).strip() or DEFAULT_SEMANTIC_MODEL
+        self._embedder = embedder
         self._conn: sqlite3.Connection | None = None
         self.init_db()
 
@@ -213,6 +244,7 @@ class KnowledgeIndex:
                 "DROP TABLE IF EXISTS entries_fts; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS files;"
             )
         conn.executescript(_SCHEMA)
+        conn.executescript(_SCHEMA_VECTORS)
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (_SCHEMA_VERSION,))
         conn.commit()
         self._conn = conn
@@ -279,10 +311,12 @@ class KnowledgeIndex:
                         continue
                     items = _extract_py(text) if ext == ".py" else (_extract_md(text) if ext == ".md" else _extract_chunks(text))
                 conn.execute("DELETE FROM entries WHERE path = ?", (key,))
+                conn.execute("DELETE FROM knowledge_vectors WHERE path = ?", (key,))
                 conn.executemany(
                     "INSERT INTO entries(path, symbol, kind, line_start, line_end, summary, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [(key, i["symbol"], i["kind"], i["line_start"], i["line_end"], i["summary"], _split_identifiers(f"{key} {i['symbol']} {i['summary']}")) for i in items],
                 )
+                self._index_vectors(conn, key, items)
                 conn.execute("INSERT INTO files(path, root, mtime_ns, size) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size", (key, str(base), st.st_mtime_ns, st.st_size))
                 indexed += 1
         prefix = _rel(scan_root, base)
@@ -293,6 +327,7 @@ class KnowledgeIndex:
         ]
         for p in removed:
             conn.execute("DELETE FROM entries WHERE path = ?", (p,))
+            conn.execute("DELETE FROM knowledge_vectors WHERE path = ?", (p,))
             conn.execute("DELETE FROM files WHERE path = ?", (p,))
         conn.commit()
         return {"indexed": indexed, "skipped": skipped, "removed": len(removed), "entries": int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])}
@@ -317,22 +352,66 @@ class KnowledgeIndex:
             "roots_indexed": roots_indexed,
         }
 
+    def _index_vectors(self, conn: sqlite3.Connection, key: str, items: list[dict[str, Any]]) -> None:
+        if not self.semantic_enabled or not items:
+            return
+        texts = [f"{key} {i['symbol']} {i['summary']}" for i in items]
+        try:
+            vecs = embed_texts(texts, model_name=self.semantic_model, embedder=self._embedder, batch_size=DEFAULT_BATCH_SIZE)
+        except Exception as exc:
+            print(f"[kb-semantic] skip vectors for {key}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return
+        if not vecs:
+            return
+        rows = [
+            (
+                f"{key}:{i['line_start']}-{i['line_end']}:{i['symbol']}",
+                key, int(i["line_start"]), int(i["line_end"]),
+                str(i["symbol"]), str(i.get("kind") or "chunk"),
+                _compact(str(i["summary"]), 500), len(v), pack_vector(v),
+            )
+            for i, v in zip(items, vecs)
+        ]
+        conn.executemany(
+            "INSERT OR REPLACE INTO knowledge_vectors(entry_key, path, line_start, line_end, symbol, kind, snippet, dim, vec) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+    def _vector_count(self, conn: sqlite3.Connection) -> int:
+        try:
+            return int((conn.execute("SELECT COUNT(*) FROM knowledge_vectors").fetchone() or (0,))[0])
+        except sqlite3.Error:
+            return 0
+
+    def semantic_info(self) -> dict[str, Any]:
+        """Return semantic search status including stored vector_count."""
+        if self._embedder is not None:
+            info = {"enabled": self.semantic_enabled, "available": self.semantic_enabled, "backend": "custom" if self.semantic_enabled else "fts5", "model": self.semantic_model, "reason": "injected embedder" if self.semantic_enabled else "disabled by config"}
+        else:
+            info = semantic_status(enabled=self.semantic_enabled, model_name=self.semantic_model)
+        info["vector_count"] = self._vector_count(self._conn_ok())
+        return info
+
     def stats(self) -> dict[str, Any]:
-        """Return per-root file counts, total entry count, and PDF support flag."""
+        """Return per-root file counts, total entry count, vector count, and PDF/semantic flags."""
         conn = self._conn_ok()
         per_root = {
             str(r["root"]): int(r["cnt"])
             for r in conn.execute("SELECT root, COUNT(*) AS cnt FROM files GROUP BY root")
         }
         total_entries = int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0])
+        sem = self.semantic_info()
         return {
             "per_root": per_root,
             "total_files": sum(per_root.values()),
             "total_entries": total_entries,
+            "vector_count": sem["vector_count"],
+            "semantic": sem,
             "pdf_supported": pdf_supported(),
         }
 
-    def search(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
+    def _fts_search(self, query: str, limit: int) -> list[dict[str, Any]]:
         raw_tokens = [t for t in _TOKEN_RE.findall(_split_identifiers(query or "")) if len(t) >= 2]
         if not raw_tokens or limit <= 0:
             return []
@@ -347,6 +426,40 @@ class KnowledgeIndex:
         ).fetchall()
         ranked = sorted(enumerate(rows), key=lambda pair: (_path_tier(pair[1]["path"]), pair[0]))[:limit]
         return [{"path": r["path"], "symbol": r["symbol"], "kind": r["kind"], "line_start": r["line_start"], "line_end": r["line_end"], "snippet": _compact(r["summary"], 500)} for _, r in ranked]
+
+    def _vector_search(self, query: str, limit: int) -> list[dict[str, Any]] | None:
+        conn = self._conn_ok()
+        if not self.semantic_enabled or self._vector_count(conn) <= 0:
+            return None
+        try:
+            q_vecs = embed_texts([query], model_name=self.semantic_model, embedder=self._embedder, batch_size=1)
+        except Exception as exc:
+            print(f"[kb-semantic] search fallback to FTS5: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+            return None
+        if not q_vecs:
+            return None
+        rows = conn.execute("SELECT path, line_start, line_end, symbol, kind, snippet, vec FROM knowledge_vectors").fetchall()
+        sims = cosine_scores(q_vecs[0], [bytes(r["vec"]) for r in rows])
+        scored = [
+            (sim, r) for sim, r in zip(sims, rows) if sim >= DEFAULT_SIM_FLOOR
+        ]
+        scored.sort(key=lambda pair: (-pair[0], _path_tier(pair[1]["path"])))
+        top = scored[: max(limit * 3, 20)]
+        return [
+            {"path": r["path"], "symbol": r["symbol"], "kind": r["kind"], "line_start": r["line_start"], "line_end": r["line_end"], "snippet": r["snippet"], "score": round(float(sim), 6)}
+            for sim, r in top
+        ]
+
+    def search(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
+        clean_q = (query or "").strip()
+        if not clean_q or limit <= 0:
+            return []
+        cand_limit = max(limit * 3, 20)
+        fts_hits = self._fts_search(clean_q, cand_limit if self.semantic_enabled else limit)
+        vec_hits = self._vector_search(clean_q, limit) if self.semantic_enabled else None
+        if vec_hits is None:
+            return fts_hits[:limit]
+        return rrf_merge(fts_hits, vec_hits, k=DEFAULT_RRF_K, limit=limit)
 
     def close(self) -> None:
         if self._conn is not None:
