@@ -128,9 +128,11 @@ def _serve_entity(h: Any, parsed: ParseResult, path: str, bridge: Any) -> None:
     if "/animations" in path:
         parts = [p for p in rest.split("/") if p]
         if len(parts) == 2 and parts[1] == "animations":
-            try: anims = bridge.life.entities.list_animations(parts[0])
+            try:
+                anims = bridge.life.entities.list_animations(parts[0])
+                clips = bridge.life.entities.list_animation_clips(parts[0]) if hasattr(bridge.life.entities, "list_animation_clips") else []
             except ValueError: h._json(400, {"error": "Invalid entity id."}); return
-            h._json(200, {"animations": anims}); return
+            h._json(200, {"entity_id": parts[0].strip().lower(), "animations": anims, "clips": clips}); return
         if len(parts) == 3 and parts[1] == "animations":
             try: af = bridge.life.entities.animation_file(parts[0], parts[2])
             except ValueError: h._json(400, {"error": "Invalid animation path."}); return

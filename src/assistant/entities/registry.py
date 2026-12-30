@@ -11,6 +11,35 @@ _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
 ASSET_EXTS = (".vrm", ".vrma")
 MAX_ASSET_BYTES = 50 * 1024 * 1024
 GLTF_MAGIC = b"glTF"
+CANONICAL_ANIMATIONS = ("idle", "wave", "nod", "clap", "think", "sit", "walk", "talk")
+ONE_SHOT_ANIMATIONS = frozenset({"wave", "nod", "clap", "think"})
+_ANIMATION_CANON_MAP: dict[str, str] = {
+    "idle": "idle", "idle_loop": "idle", "stand": "idle", "breathing": "idle",
+    "wave": "wave", "waving": "wave", "wave_hello": "wave", "greet": "wave", "greeting": "wave",
+    "nod": "nod", "nodding": "nod", "yes": "nod",
+    "clap": "clap", "clapping": "clap", "applause": "clap",
+    "think": "think", "thinking": "think", "ponder": "think",
+    "sit": "sit", "seated": "sit", "desk": "sit",
+    "walk": "walk", "walking": "walk",
+    "talk": "talk", "talking": "talk", "speaking": "talk",
+}
+
+
+def normalize_animation_stem(filename: str) -> str:
+    """Return normalized lowercase snake_case stem for a .vrma animation filename."""
+    stem = Path(str(filename or "")).stem.lower()
+    return re.sub(r"[^a-z0-9]+", "_", stem).strip("_")
+
+
+def canonical_animation_name(filename: str) -> str:
+    """Map a .vrma filename to its canonical clip name (keeping clap distinct from wave)."""
+    stem = normalize_animation_stem(filename)
+    if stem in _ANIMATION_CANON_MAP:
+        return _ANIMATION_CANON_MAP[stem]
+    for key in CANONICAL_ANIMATIONS:
+        if stem.startswith(f"{key}_"):
+            return key
+    return stem or "animation"
 _EXPR_NAMES = (
     "neutral", "soft_smile", "happy", "super_happy", "shy", "warm_care",
     "sad", "pout", "angry", "annoyed", "surprised", "confused",
@@ -400,6 +429,22 @@ class EntityRegistry:
             p.name for p in anim_dir.iterdir()
             if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".vrma"
         )
+
+    def list_animation_clips(self, entity_id: str) -> list[dict[str, Any]]:
+        """Return rich .vrma clip manifest entries for an entity."""
+        slug = _valid_slug(entity_id)
+        clips: list[dict[str, Any]] = []
+        for name in self.list_animations(slug):
+            stem = normalize_animation_stem(name)
+            canon = canonical_animation_name(name)
+            clips.append({
+                "filename": name,
+                "stem": stem,
+                "canonical": canon,
+                "loop": canon not in ONE_SHOT_ANIMATIONS,
+                "url": f"/api/entities/{slug}/animations/{name}",
+            })
+        return clips
 
     def animation_file(self, entity_id: str, filename: str) -> Path | None:
         slug = _valid_slug(entity_id)

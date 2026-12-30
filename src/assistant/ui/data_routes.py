@@ -1047,9 +1047,11 @@ def get_capabilities(self) -> dict[str, Any]:
     vc, _skip = _entity_voice_cfg(self.cfg, ent)
     eff_prov = _resolve_tts_provider(vc, "en")
     anims = self.life.entities.list_animations(ent["id"])
+    clips = self.life.entities.list_animation_clips(ent["id"]) if hasattr(self.life.entities, "list_animation_clips") else []
     return {
         "entity_id": ent["id"],
         "animations": anims,
+        "animation_clips": clips,
         "tts_provider": eff_prov,
         "stt_model": self.cfg.whisper_model,
         "stage_mode": self.cfg.ui_stage_mode,

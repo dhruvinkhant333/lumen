@@ -23,6 +23,21 @@ from assistant.ui.envelope import (
 
 EmitFn = Callable[[str, dict[str, Any]], None]
 
+GESTURE_ALIASES: dict[str, str] = {
+    "idle": "idle", "idle_loop": "idle",
+    "wave": "wave", "waving": "wave", "greeting": "wave", "greet": "wave",
+    "nod": "nod", "nodding": "nod",
+    "clap": "clap", "clapping": "clap", "applause": "clap",
+    "think": "think", "thinking": "think",
+    "sit": "sit", "walk": "walk", "talk": "talk",
+}
+
+
+def resolve_gesture(name: str | None) -> str:
+    """Resolve gesture name to its canonical clip stem (clap never aliases to wave)."""
+    low = str(name or "").strip().lower().replace("-", "_")
+    return GESTURE_ALIASES.get(low, low or "idle")
+
 
 _PARTIAL_INLINE_TAG_RE = re.compile(r"\[[a-z0-9_:| -]{0,48}$", re.IGNORECASE)
 _EXPR_BUF_PREFIXES = tuple(sorted({f"{e}_" for e in _ALL_EXPR_NAMES} | {e for e in _ALL_EXPR_NAMES if "_" in e}))

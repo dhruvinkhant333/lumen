@@ -310,6 +310,9 @@ class PresenceController {
   playAnimationClip(stem) {
     return this._vrm && typeof this._vrm.playAnimationClip === "function" ? this._vrm.playAnimationClip(stem) : false;
   }
+  playGesture(gesture) {
+    return this._vrm && typeof this._vrm.playGesture === "function" ? this._vrm.playGesture(gesture) : false;
+  }
   setViewMode(mode, opts = {}) {
     const clean = String(mode || "room").toLowerCase() === "closeup" ? "closeup" : "room";
     if (this._root) this._root.dataset.view = clean;
