@@ -268,7 +268,11 @@ def register_default_tools(
     def get_kb() -> KnowledgeIndex:
         if not kb_holder:
             from assistant.knowledge.index import KnowledgeIndex as _KI
-            kb_holder.append(_KI(config.knowledge_db_path, config.knowledge_roots))
+            kb_holder.append(_KI(
+                config.knowledge_db_path, config.knowledge_roots,
+                semantic_enabled=config.knowledge_semantic_enabled,
+                semantic_model=config.knowledge_semantic_model,
+            ))
         return kb_holder[0]
 
     def recall(a: dict[str, Any]) -> str:
