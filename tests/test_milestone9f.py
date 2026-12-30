@@ -348,7 +348,7 @@ class TestMilestone9F(unittest.TestCase):
         self.assertIn("requestAnimationFrame", app_js)
 
         vendor = STATIC_DIR / "vendor"
-        for f in (p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor)):
+        for f in (p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor) and p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".ico"}):
             text = f.read_text(encoding="utf-8")
             self.assertNotIn("http://", text, f"External http:// URL in {f.name}")
             self.assertNotIn("https://", text, f"External https:// URL in {f.name}")

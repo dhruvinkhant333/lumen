@@ -142,7 +142,7 @@ class TestMilestone9B(unittest.TestCase):
 
         # Zero external URLs across non-vendor static files
         vendor = STATIC_DIR / "vendor"
-        static_files = [p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor)]
+        static_files = [p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor) and p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".ico"}]
         self.assertGreaterEqual(len(static_files), 5)
         for f in static_files:
             text = f.read_text(encoding="utf-8")

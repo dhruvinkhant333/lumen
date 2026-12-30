@@ -442,7 +442,7 @@ class TestMilestone6(unittest.TestCase):
 
     def test_static_assets_have_no_external_urls(self) -> None:
         vendor = STATIC_DIR / "vendor"
-        files = [p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor)]
+        files = [p for p in STATIC_DIR.rglob("*") if p.is_file() and not p.is_relative_to(vendor) and p.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".ico"}]
         self.assertGreaterEqual(len(files), 4)
         for f in files:
             content = f.read_text(encoding="utf-8")
