@@ -13,7 +13,9 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from assistant.actions.tools import get_system_health  # noqa: E402
 from assistant.config import Config, load_config  # noqa: E402
+from assistant.hardware import own_vram_mib_from_ps, probe_hardware, resolve_hardware_profile  # noqa: E402
 from assistant.knowledge.semantic import semantic_status  # noqa: E402
+from assistant.models.ollama_client import OllamaClient  # noqa: E402
 
 
 def _item(name: str, status: str, detail: str, *, critical: bool = False) -> dict[str, Any]:
@@ -105,6 +107,29 @@ def _check_knowledge(cfg: Config) -> dict[str, Any]:
     return _item("Knowledge DB", "PASS" if db_path.is_file() else "WARN", detail if db_path.is_file() else f"not initialized ({detail})")
 
 
+def _check_hardware_profile(cfg: Config) -> tuple[dict[str, Any], dict[str, Any]]:
+    snap = probe_hardware()
+    ps_info = OllamaClient(cfg.endpoint, cfg.model, keep_alive=cfg.ollama_keep_alive).ps(timeout_s=1.0)
+    own_vram = own_vram_mib_from_ps(ps_info)
+    prof = resolve_hardware_profile(
+        snap,
+        override=cfg.hardware_profile_override,
+        safe_mode=cfg.hardware_safe_mode,
+        reserve_mib=cfg.hardware_vram_reserve_mib,
+        own_vram_mib=own_vram,
+    )
+    tips = prof.get("throttle_guidance") or []
+    own_note = f", own Ollama {own_vram} MiB" if own_vram > 0 else ""
+    detail = (
+        f"{prof['profile']} (usable VRAM {prof['usable_vram_mb']} MiB, "
+        f"reserve {prof['reserve_vram_mb']} MiB{own_note}, auto_apply={cfg.hardware_auto_apply})"
+    )
+    if tips:
+        detail += f" | {tips[0]}"
+    status = "WARN" if tips else "PASS"
+    return _item("Hardware profile", status, detail), prof
+
+
 def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
     checks: list[dict[str, Any]] = [_check_python()]
     try:
@@ -114,10 +139,17 @@ def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
         return {"ok": False, "strict": strict, "checks": checks}
     checks.extend(_check_ollama(cfg, strict=strict))
     checks.append(_check_gpu(cfg))
+    hw_item, hw_profile = _check_hardware_profile(cfg)
+    checks.append(hw_item)
     checks.extend(_check_voice(cfg))
     checks.extend(_check_desktop_utils())
     checks.append(_check_knowledge(cfg))
-    return {"ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks), "strict": strict, "checks": checks}
+    return {
+        "ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks),
+        "strict": strict,
+        "hardware_profile": hw_profile,
+        "checks": checks,
+    }
 
 
 def _print_table(report: dict[str, Any]) -> None:

@@ -771,9 +771,37 @@ def run_index(self, path_arg: str = "") -> dict[str, Any]:
 _HEALTH_CACHE_TTL_S = 5.0
 
 
+def _snapshot_from_health(data: dict[str, Any]) -> Any:
+    from assistant.hardware import HardwareSnapshot, _read_meminfo
+    gpu = data.get("gpu") or {}
+    ram = data.get("ram") or {}
+    mem_total, mem_avail = _read_meminfo()
+    ram_total = ram.get("total_mb") if isinstance(ram.get("total_mb"), int) else mem_total
+    ram_used = ram.get("used_mb") if isinstance(ram.get("used_mb"), int) else None
+    if ram_total is not None and ram_used is not None and mem_avail is None:
+        mem_avail = max(0, ram_total - ram_used)
+    return HardwareSnapshot(
+        cpu_cores=os.cpu_count() or 1,
+        ram_total_mib=ram_total,
+        ram_available_mib=mem_avail,
+        gpu_detected=bool(gpu.get("available")),
+        gpu_name=gpu.get("name"),
+        vram_total_mib=gpu.get("vram_total_mib"),
+        vram_used_mib=gpu.get("vram_used_mib"),
+        vram_free_mib=gpu.get("vram_free_mb"),
+        pstate=gpu.get("pstate"),
+        mem_clock_mhz=gpu.get("mem_clk_mhz"),
+        gpu_temp_c=gpu.get("temp_c"),
+        throttle_reasons=tuple(gpu.get("throttle_reasons") or ()),
+        ac_online=gpu.get("ac_online"),
+        platform_profile=gpu.get("platform_profile"),
+    )
+
+
 def get_system_health(self) -> dict[str, Any]:
-    """Return structured RAM/disk/GPU and Ollama loaded-model health cached for 5 seconds per bridge."""
+    """Return structured RAM/disk/GPU, Ollama status, and hysteresis-stabilized hardware profile (5s cache)."""
     from assistant.actions.tools import get_system_health as _collect_health
+    from assistant.hardware import ProfileHysteresis, own_vram_mib_from_ps, resolve_hardware_profile
     now = time.monotonic()
     with self.lock:
         cached = getattr(self, "_health_cache", None)
@@ -792,7 +820,20 @@ def get_system_health(self) -> dict[str, Any]:
         "keep_alive": self.cfg.ollama_keep_alive,
         "error": ps_info.get("error"),
     }
+    own_vram = own_vram_mib_from_ps(ps_info)
+    raw_prof = resolve_hardware_profile(
+        _snapshot_from_health(data),
+        override=self.cfg.hardware_profile_override,
+        safe_mode=self.cfg.hardware_safe_mode,
+        reserve_mib=self.cfg.hardware_vram_reserve_mib,
+        own_vram_mib=own_vram,
+    )
     with self.lock:
+        hyst = getattr(self, "_hw_hysteresis", None)
+        if hyst is None:
+            hyst = ProfileHysteresis(cooldown_s=60.0)
+            self._hw_hysteresis = hyst
+        data["hardware_profile"] = hyst.update(raw_prof, now=now, own_vram_mib=own_vram)
         self._health_cache = (now, data)
     return copy.deepcopy(data)
 

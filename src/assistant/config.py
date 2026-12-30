@@ -203,9 +203,13 @@ class Config:
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
+    hardware_profile_override: str = "auto"
+    hardware_safe_mode: bool = False
+    hardware_auto_apply: bool = False
+    hardware_vram_reserve_mib: int = 700
 
     def _apply_json_settings(self) -> list[str]:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}, "hardware": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -365,12 +369,26 @@ class Config:
             object.__setattr__(self, "knowledge_semantic_enabled", merged["knowledge"]["semantic_enabled"])
         if isinstance(merged["knowledge"].get("semantic_model"), str) and merged["knowledge"]["semantic_model"].strip():
             object.__setattr__(self, "knowledge_semantic_model", merged["knowledge"]["semantic_model"].strip())
+        hw_cfg = merged["hardware"]
+        if "profile_override" in hw_cfg:
+            from assistant.hardware import normalize_profile_override
+            object.__setattr__(self, "hardware_profile_override", normalize_profile_override(hw_cfg.get("profile_override")))
+        if isinstance(hw_cfg.get("safe_mode"), bool):
+            object.__setattr__(self, "hardware_safe_mode", hw_cfg["safe_mode"])
+        if isinstance(hw_cfg.get("auto_apply"), bool):
+            object.__setattr__(self, "hardware_auto_apply", hw_cfg["auto_apply"])
+        if "vram_reserve_mib" in hw_cfg:
+            from assistant.hardware import clamp_vram_reserve
+            object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(hw_cfg.get("vram_reserve_mib")))
         raw_kb_roots = merged["knowledge"].get("roots")
         return [r.strip() for r in raw_kb_roots if isinstance(r, str) and r.strip()] if isinstance(raw_kb_roots, list) else []
 
     def __post_init__(self) -> None:
+        from assistant.hardware import clamp_vram_reserve, normalize_profile_override
         json_kb_roots = self._apply_json_settings()
         object.__setattr__(self, "ollama_keep_alive", validate_keep_alive(self.ollama_keep_alive, "5m"))
+        object.__setattr__(self, "hardware_profile_override", normalize_profile_override(self.hardware_profile_override))
+        object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(self.hardware_vram_reserve_mib))
         if not self.whisper_model:
             env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
             local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"

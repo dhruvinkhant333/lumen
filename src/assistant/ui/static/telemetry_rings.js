@@ -69,6 +69,14 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
   diskVal.id = "monitor-disk";
   diskRow.append(diskKey, diskVal);
 
+  const profileRow = makeDiv("monitor-meta-row monitor-profile-row");
+  const profileKey = makeDiv("monitor-meta-k", "Profile");
+  const profilePill = document.createElement("span");
+  profilePill.id = "monitor-profile-pill";
+  profilePill.className = "profile-pill mono";
+  profilePill.textContent = "Profile: —";
+  profileRow.append(profileKey, profilePill);
+
   const modelRow = makeDiv("monitor-meta-row monitor-model-row");
   const modelInfo = makeDiv("monitor-model-info");
   const modelKey = makeDiv("monitor-meta-k", "LLM");
@@ -98,7 +106,7 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
   const note = makeDiv("monitor-note hidden", "");
   note.id = "monitor-note";
 
-  container.append(header, grid, diskRow, modelRow, note);
+  container.append(header, grid, diskRow, profileRow, modelRow, note);
 
   const setRing = (ring, pct, valueTxt, subTxt, colorOverride) => {
     const p = clampPct(pct);
@@ -132,8 +140,12 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
       const tPct = (tVal / 90) * 100;
       const tColor = tVal >= 78 ? "var(--danger)" : tVal >= 65 ? "var(--amber)" : "var(--state-idle)";
       setRing(temp, tPct, Number.isFinite(gpu.temp_c) ? `${gpu.temp_c}°` : "—", "max 90°C", tColor);
-      const warn = gpu.throttled ? (gpu.warning || "Low GPU clock detected.") : "";
+      const guidance = Array.isArray(h?.hardware_profile?.throttle_guidance)
+        ? h.hardware_profile.throttle_guidance
+        : (Array.isArray(gpu.throttle_guidance) ? gpu.throttle_guidance : []);
+      const warn = guidance.length > 0 ? guidance[0] : (gpu.throttled ? (gpu.warning || "Low GPU clock detected.") : "");
       note.textContent = warn;
+      note.title = guidance.join(" | ");
       note.classList.toggle("hidden", !warn);
     } else {
       pstateBadge.classList.add("pstate-idle");
@@ -151,6 +163,23 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
     setRing(ram, rPct, ramData.total_mb ? `${Math.round(rPct)}%` : "—", `${fmtGb(ramData.used_mb)}/${fmtGb(ramData.total_mb)}G`, rColor);
 
     diskVal.textContent = disk.avail ? `${disk.avail}${disk.pct ? ` (${disk.pct} used)` : ""}` : (disk.summary || "n/a");
+
+    const hp = h?.hardware_profile;
+    profilePill.classList.remove("safe-mode");
+    if (hp && hp.profile) {
+      if (hp.safe_mode) {
+        profilePill.textContent = "Safe Mode";
+        profilePill.classList.add("safe-mode");
+      } else {
+        profilePill.textContent = `Profile: ${hp.profile}`;
+      }
+      const tips = Array.isArray(hp.throttle_guidance) ? hp.throttle_guidance : [];
+      const tipSuffix = tips.length ? ` | ${tips.join(" ")}` : "";
+      profilePill.title = `${hp.reason || hp.profile} · Usable VRAM: ${hp.usable_vram_mb ?? 0} MiB (reserve ${hp.reserve_vram_mb ?? 700} MiB)${tipSuffix}`;
+    } else {
+      profilePill.textContent = "Profile: —";
+      profilePill.title = "";
+    }
 
     const ol = h?.ollama;
     if (ol) {
@@ -181,6 +210,8 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
     pstateBadge.textContent = "Offline";
     clkMeta.textContent = "—";
     diskVal.textContent = "n/a";
+    profilePill.classList.remove("safe-mode");
+    profilePill.textContent = "Profile: —";
     modelVal.textContent = "Offline";
     unloadBtn.disabled = true;
     note.textContent = "System health endpoint unavailable.";
