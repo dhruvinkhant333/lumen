@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Daily-driver preflight diagnostic tool for Personal AI Companion (stdlib only)."""
+
+from __future__ import annotations
+
+import argparse, contextlib, importlib.util, json, os, shutil, sqlite3, sys, urllib.error, urllib.request
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from assistant.actions.tools import get_system_health  # noqa: E402
+from assistant.config import Config, load_config  # noqa: E402
+from assistant.knowledge.semantic import semantic_status  # noqa: E402
+
+
+def _item(name: str, status: str, detail: str, *, critical: bool = False) -> dict[str, Any]:
+    return {"name": name, "status": status, "detail": detail, "critical": critical}
+
+
+def _hf_cache_dir() -> Path:
+    if env := os.environ.get("HF_HOME", "").strip():
+        return Path(env) / "hub"
+    return Path(os.environ.get("XDG_CACHE_HOME", "").strip() or (Path.home() / ".cache")) / "huggingface" / "hub"
+
+
+def _check_python() -> dict[str, Any]:
+    ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    venv_py = REPO_ROOT / ".venv" / "bin" / "python"
+    if Path(sys.prefix).resolve() == (REPO_ROOT / ".venv").resolve():
+        return _item("Python & venv", "PASS", f"Python {ver} (.venv active)", critical=True)
+    if venv_py.is_file():
+        return _item("Python & venv", "PASS", f"Python {ver} (.venv ready at .venv/bin/python)", critical=True)
+    return _item("Python & venv", "WARN", f"Python {ver} (system only; .venv not found)", critical=True)
+
+
+def _check_ollama(cfg: Config, *, strict: bool) -> list[dict[str, Any]]:
+    ka = os.environ.get("OLLAMA_KEEP_ALIVE", "").strip()
+    ka_item = _item("Ollama keep-alive", "PASS" if ka else "WARN", f"OLLAMA_KEEP_ALIVE={ka}" if ka else "OLLAMA_KEEP_ALIVE unset (recommend 5m)")
+    try:
+        with urllib.request.urlopen(f"{cfg.endpoint.rstrip('/')}/api/tags", timeout=2.5) as resp:
+            models = [str(m.get("name") or "") for m in json.loads(resp.read().decode("utf-8")).get("models", []) if isinstance(m, dict)]
+        target = cfg.model
+        found = any(m == target or m == f"{target}:latest" or m.split(":", 1)[0] == target for m in models)
+        model_item = _item(f"Model ({target})", "PASS" if found else ("FAIL" if strict else "WARN"), "installed" if found else "not found in /api/tags", critical=strict)
+        return [_item("Ollama daemon", "PASS", f"reachable at {cfg.endpoint}", critical=strict), model_item, ka_item]
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        sev = "FAIL" if strict else "WARN"
+        return [
+            _item("Ollama daemon", sev, f"unreachable at {cfg.endpoint} ({exc})", critical=strict),
+            _item(f"Model ({cfg.model})", sev, "skipped (daemon unreachable)", critical=strict),
+            ka_item,
+        ]
+
+
+def _check_gpu(cfg: Config) -> dict[str, Any]:
+    try:
+        gpu = get_system_health(cfg).get("gpu", {})
+    except Exception as exc:
+        return _item("GPU (RTX 3050)", "WARN", f"check error: {exc}")
+    if not gpu.get("available"):
+        return _item("GPU (RTX 3050)", "WARN", "nvidia-smi unavailable")
+    pstate = str(gpu.get("pstate") or "?").upper()
+    temp = f"{gpu.get('temp_c')}C" if gpu.get("temp_c") is not None else "?C"
+    detail = f"{pstate}, VRAM {gpu.get('vram_used_mib')}/{gpu.get('vram_total_mib')} MiB, Temp {temp}"
+    return _item("GPU (RTX 3050)", "WARN" if pstate == "P5" else "PASS", f"{detail}{' (P5 throttle)' if pstate == 'P5' else ''}")
+
+
+def _check_voice(cfg: Config) -> list[dict[str, Any]]:
+    k_model, k_voices = Path(cfg.voice_kokoro_model_path), Path(cfg.voice_kokoro_voices_path)
+    k_model = k_model if k_model.is_absolute() else cfg.workspace_root / k_model
+    k_voices = k_voices if k_voices.is_absolute() else cfg.workspace_root / k_voices
+    kokoro_ok = k_model.is_file() and k_voices.is_file()
+    whisper_small = (_hf_cache_dir() / "models--Systran--faster-whisper-small.en").is_dir() or (cfg.workspace_root / "models" / "whisper" / "small.en").is_dir()
+    pw_found = [b for b in ("pw-cat", "pw-play") if shutil.which(b)]
+    return [
+        _item("Kokoro ONNX", "PASS" if kokoro_ok else "WARN", "model + voices ready" if kokoro_ok else f"missing {k_model.name}/{k_voices.name}"),
+        _item("Whisper small.en", "PASS" if whisper_small else "WARN", f"small.en cached={whisper_small}, pkg={importlib.util.find_spec('faster_whisper') is not None}"),
+        _item("PipeWire audio", "PASS" if len(pw_found) == 2 else "WARN", f"found: {', '.join(pw_found) or 'none'}"),
+    ]
+
+
+def _check_desktop_utils() -> list[dict[str, Any]]:
+    pdf, spec, ff = shutil.which("pdftotext"), shutil.which("spectacle"), shutil.which("ffmpeg")
+    return [
+        _item("PDF KB (pdftotext)", "PASS" if pdf else "WARN", pdf or "missing (PDF indexing disabled)"),
+        _item("Vision (spectacle+ffmpeg)", "PASS" if (spec and ff) else "WARN", f"spectacle={bool(spec)}, ffmpeg={bool(ff)}"),
+    ]
+
+
+def _check_knowledge(cfg: Config) -> dict[str, Any]:
+    db_path, entries, vectors = cfg.knowledge_db_path, 0, 0
+    if db_path.is_file():
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+                entries = int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_vectors'").fetchone():
+                    vectors = int((conn.execute("SELECT COUNT(*) FROM knowledge_vectors").fetchone() or (0,))[0])
+        except sqlite3.Error as exc:
+            return _item("Knowledge DB", "WARN", f"read error: {exc}")
+    sem = semantic_status(enabled=cfg.knowledge_semantic_enabled, model_name=cfg.knowledge_semantic_model)
+    detail = f"{entries} entries, {vectors} vectors, semantic={sem['backend']} ({sem['reason']})"
+    return _item("Knowledge DB", "PASS" if db_path.is_file() else "WARN", detail if db_path.is_file() else f"not initialized ({detail})")
+
+
+def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
+    checks: list[dict[str, Any]] = [_check_python()]
+    try:
+        cfg = load_config(REPO_ROOT)
+    except Exception as exc:
+        checks.append(_item("Config", "FAIL", f"failed to load config: {exc}", critical=True))
+        return {"ok": False, "strict": strict, "checks": checks}
+    checks.extend(_check_ollama(cfg, strict=strict))
+    checks.append(_check_gpu(cfg))
+    checks.extend(_check_voice(cfg))
+    checks.extend(_check_desktop_utils())
+    checks.append(_check_knowledge(cfg))
+    return {"ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks), "strict": strict, "checks": checks}
+
+
+def _print_table(report: dict[str, Any]) -> None:
+    print(f"{'STATUS':<6}  {'CHECK':<26}  DETAIL\n" + "-" * 78)
+    for c in report["checks"]:
+        print(f"{c['status']:<6}  {c['name']:<26}  {c['detail']}")
+    counts = {s: sum(1 for c in report["checks"] if c["status"] == s) for s in ("PASS", "WARN", "FAIL")}
+    print("-" * 78 + f"\nSummary: {counts['PASS']} PASS, {counts['WARN']} WARN, {counts['FAIL']} FAIL (strict={report['strict']})")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Preflight health check for Personal AI Companion.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON report.")
+    parser.add_argument("--strict", action="store_true", help="Treat unreachable Ollama/model as critical FAIL.")
+    args = parser.parse_args(argv)
+    report = run_diagnostics(strict=args.strict)
+    print(json.dumps(report, indent=2)) if args.json else _print_table(report)
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
