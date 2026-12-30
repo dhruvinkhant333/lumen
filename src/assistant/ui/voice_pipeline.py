@@ -793,8 +793,10 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
             )
             turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
+            dyn_tail_v = dynamic_sys_v.strip()
+            trailing_sys_v = f"{dyn_tail_v}\n\n{turn_rule_v}" if dyn_tail_v else turn_rule_v
             prompt_history_v = _dedup_history_for_prompt(history)
-            msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *prompt_history_v, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
+            msgs = [{"role": "system", "content": static_sys_v}, *prompt_history_v, {"role": "system", "content": trailing_sys_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
             v_pipe: Any = None
             v_pipe_audio_sent = False
             v_ttft_ms = -1.0

@@ -183,7 +183,7 @@ class UIBridge:
         """Pre-warm local Ollama model in a daemon thread so Turn 1 avoids cold-load latency."""
         if self._client_override is not None:
             return False
-        cli = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict, self.cfg.timeout_s, temperature=self.cfg.temperature)
+        cli = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict, self.cfg.timeout_s, temperature=self.cfg.temperature, keep_alive=self.cfg.ollama_keep_alive)
         return cli.warmup_async()
 
     def _initial_session_id(self) -> str:
@@ -300,6 +300,7 @@ class UIBridge:
     def status(self): return _data.status(self)
     def run_index(self, path_arg: str = ''): return _data.run_index(self, path_arg)
     def get_system_health(self): return _data.get_system_health(self)
+    def unload_model(self, model: str | None = None): return _data.unload_model(self, model)
     def kb_roots_payload(self): return _data.kb_roots_payload(self)
     def update_kb_roots(self, body: dict[str, Any]): return _data.update_kb_roots(self, body)
     def kb_search(self, query: str, limit: int = 6): return _data.kb_search(self, query, limit)
@@ -495,6 +496,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not cat or not content: self._json(400, {"error": "Category and content are required."}); return
             self._json(200, bridge.save_memory(cat, content)); return
         if path == "/api/index": self._json(200, bridge.run_index(str(body.get("path") or "").strip())); return
+        if path == "/api/model/unload": c, d = bridge.unload_model(body.get("model")); self._json(c, d); return
         if path == "/api/kb/roots": c, d = bridge.update_kb_roots(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/voice/start": c, d = bridge.voice_start(str(body.get("lang") or body.get("language") or "auto").lower()); self._json(c, d); return
         if path == "/api/voice/interrupt": self._json(200, bridge.interrupt_speaking()); return

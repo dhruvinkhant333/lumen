@@ -31,7 +31,7 @@ async function copyText(text, btn) {
 
 export function createUtilityPanels({ runConfirmedAction } = {}) {
   const $ = (id) => document.getElementById(id);
-  const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-body") || $("monitor-card"));
+  const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-body") || $("monitor-card"), { onUnloadModel: unloadActiveModel });
   const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge"), kbSemanticBadge = $("kb-semantic-badge");
   const kbReindexBtn = $("kb-reindex-btn"), kbRefreshBtn = $("kb-refresh"), kbRootsList = $("kb-roots-list");
   const kbAddForm = $("kb-add-form"), kbAddInput = $("kb-add-input"), kbAddError = $("kb-add-error");
@@ -40,6 +40,13 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
   const memSearchInput = $("mem-search-input"), memFilterCat = $("mem-filter-cat"), memoryList = $("memory-list");
   let healthTimer = null, searchTimer = null;
   const reindexJob = createJobPoller({ btn: kbReindexBtn, metaEl: kbMeta, showError: showKbError, authHeaders, onFinished: async () => { await loadKbRoots(); if (kbSearchInput?.value.trim()) await runKbSearch(); } });
+
+  async function unloadActiveModel() {
+    try {
+      await fetch("/api/model/unload", { method: "POST", headers: authHeaders(), body: JSON.stringify({}) });
+    } catch (_e) {}
+    await refreshHealth();
+  }
 
   async function refreshHealth() {
     if (!healthPill) return;

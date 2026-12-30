@@ -1012,6 +1012,10 @@ button, input, textarea, select {
 }
 .monitor-meta-k { color: var(--muted); }
 .monitor-meta-v { color: var(--text); font-weight: 600; }
+.monitor-model-row { gap: 8px; }
+.monitor-model-info { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.monitor-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.monitor-unload-btn { padding: 3px 9px; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; }
 .monitor-note {
   font-size: 11px;
   line-height: 1.38;

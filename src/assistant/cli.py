@@ -152,7 +152,7 @@ def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = N
     cfg = config if config is not None else load_config()
     registry = PermissionRegistry(cfg.workspace_root, cfg.audit_log, confirm_cb=confirm_cb if confirm_cb is not None else default_confirm)
     register_default_tools(registry, cfg, memory=memory, life=life)
-    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
+    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature, keep_alive=cfg.ollama_keep_alive)
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
     """Return (tool, args) if text is a strict JSON tool call (raw or fenced), else None."""
@@ -212,7 +212,7 @@ def _handle_slash(
             def _bg_reflect() -> None:
                 m = MemoryStore(db_path)
                 try:
-                    cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=0.0)
+                    cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=0.0, keep_alive=cfg.ollama_keep_alive)
                     consolidate_session(m, cli, old_id)
                 except Exception:
                     pass
@@ -277,7 +277,7 @@ def _handle_slash(
         active_router = router
         if active_router is None:
             if cfg is None: return False, "Routing commands require config."
-            active_router = HybridRouter(cfg, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s), registry)
+            active_router = HybridRouter(cfg, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, keep_alive=cfg.ollama_keep_alive), registry)
         if cmd == "/route": return False, active_router.route_status()
         if cmd == "/cloud": return (False, "Usage: /cloud <prompt>") if not arg else (False, active_router.cloud(arg))
         return (False, "Usage: /handoff <task>") if not arg else (False, active_router.handoff(arg))

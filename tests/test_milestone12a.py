@@ -363,9 +363,9 @@ class Milestone12ATests(unittest.TestCase):
         with patch.object(self.srv.bridge, "_speak_reply_sse"):
             self.srv.bridge.run_chat("Arre yaar, suno", "off", lambda _e, _d: None, lang="auto")
             self.assertEqual(captured["repeat_penalty"], 1.14)
-            # Second turn sees previous assistant opener in banned-openers rule
+            # Second turn sees previous assistant opener in banned-openers rule (in trailing system msg)
             self.srv.bridge.run_chat("kya chal raha hai", "off", lambda _e, _d: None, lang="auto")
-            sys_txt = captured["msgs"][0]["content"]
+            sys_txt = captured["msgs"][-2]["content"]
             self.assertIn("Nice try", sys_txt)
             self.assertIn("banned openers this turn", sys_txt.lower())
 

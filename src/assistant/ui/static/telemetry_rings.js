@@ -44,7 +44,7 @@ function buildRingCell(idKey, label, colorVar) {
   return { cell, prog, val, sub };
 }
 
-export function createTelemetryMonitor(container) {
+export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
   if (!container) return { update() {}, setOffline() {} };
   container.textContent = "";
 
@@ -69,10 +69,36 @@ export function createTelemetryMonitor(container) {
   diskVal.id = "monitor-disk";
   diskRow.append(diskKey, diskVal);
 
+  const modelRow = makeDiv("monitor-meta-row monitor-model-row");
+  const modelInfo = makeDiv("monitor-model-info");
+  const modelKey = makeDiv("monitor-meta-k", "LLM");
+  const modelVal = makeDiv("monitor-meta-v mono monitor-model-name", "Checking…");
+  modelVal.id = "monitor-model-status";
+  modelInfo.append(modelKey, modelVal);
+  const unloadBtn = document.createElement("button");
+  unloadBtn.type = "button";
+  unloadBtn.id = "monitor-unload-btn";
+  unloadBtn.className = "hud-btn monitor-unload-btn";
+  unloadBtn.textContent = "Unload";
+  unloadBtn.disabled = true;
+  unloadBtn.title = "Unload active Ollama model from VRAM";
+  if (typeof onUnloadModel === "function") {
+    unloadBtn.addEventListener("click", async () => {
+      unloadBtn.disabled = true;
+      unloadBtn.textContent = "Unloading…";
+      try {
+        await onUnloadModel();
+      } finally {
+        unloadBtn.textContent = "Unload";
+      }
+    });
+  }
+  modelRow.append(modelInfo, unloadBtn);
+
   const note = makeDiv("monitor-note hidden", "");
   note.id = "monitor-note";
 
-  container.append(header, grid, diskRow, note);
+  container.append(header, grid, diskRow, modelRow, note);
 
   const setRing = (ring, pct, valueTxt, subTxt, colorOverride) => {
     const p = clampPct(pct);
@@ -125,6 +151,28 @@ export function createTelemetryMonitor(container) {
     setRing(ram, rPct, ramData.total_mb ? `${Math.round(rPct)}%` : "—", `${fmtGb(ramData.used_mb)}/${fmtGb(ramData.total_mb)}G`, rColor);
 
     diskVal.textContent = disk.avail ? `${disk.avail}${disk.pct ? ` (${disk.pct} used)` : ""}` : (disk.summary || "n/a");
+
+    const ol = h?.ollama;
+    if (ol) {
+      const models = Array.isArray(ol.models) ? ol.models : [];
+      const first = models[0]?.name || "";
+      if (!ol.ollama_online) {
+        modelVal.textContent = "Offline";
+        modelVal.title = ol.error || "Ollama daemon unreachable";
+        unloadBtn.disabled = true;
+      } else if (ol.loaded && first) {
+        modelVal.textContent = first;
+        modelVal.title = `Loaded (keep_alive=${ol.keep_alive ?? "5m"})`;
+        unloadBtn.disabled = false;
+      } else {
+        modelVal.textContent = "Idle";
+        modelVal.title = `Ollama online · no model loaded (keep_alive=${ol.keep_alive ?? "5m"})`;
+        unloadBtn.disabled = true;
+      }
+    } else {
+      modelVal.textContent = "—";
+      unloadBtn.disabled = true;
+    }
   }
 
   function setOffline() {
@@ -133,6 +181,8 @@ export function createTelemetryMonitor(container) {
     pstateBadge.textContent = "Offline";
     clkMeta.textContent = "—";
     diskVal.textContent = "n/a";
+    modelVal.textContent = "Offline";
+    unloadBtn.disabled = true;
     note.textContent = "System health endpoint unavailable.";
     note.classList.remove("hidden");
   }

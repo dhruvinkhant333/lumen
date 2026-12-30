@@ -68,6 +68,24 @@ DEFAULT_LIFE_WORLDS: dict[str, dict[str, Any]] = {
 }
 
 
+import re
+
+_KEEP_ALIVE_RE = re.compile(r"^(?:0|-1|\d+(?:ms|s|m|h))$", re.IGNORECASE)
+
+
+def validate_keep_alive(raw: Any, default: str = "5m") -> str | int:
+    """Validate Ollama keep_alive duration string or integer seconds >= -1; fall back to default."""
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw if raw >= -1 else default
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val and _KEEP_ALIVE_RE.match(val):
+            return val
+    return default
+
+
 def _clone_worlds(src: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {
         k: {**v, "anchors": [dict(a) for a in v.get("anchors", []) if isinstance(a, dict)]}
@@ -124,6 +142,7 @@ class Config:
     )
     model: str = "qwen3.5:4b"
     endpoint: str = "http://127.0.0.1:11434"
+    ollama_keep_alive: str | int = "5m"
     num_ctx: int = 4096
     num_predict: int = 512
     timeout_s: int = 120
@@ -279,6 +298,8 @@ class Config:
                 object.__setattr__(self, "desktop_apps", base)
         if isinstance(model_cfg.get("temperature"), (int, float)) and not isinstance(model_cfg.get("temperature"), bool):
             object.__setattr__(self, "temperature", float(model_cfg["temperature"]))
+        if "keep_alive" in model_cfg:
+            object.__setattr__(self, "ollama_keep_alive", validate_keep_alive(model_cfg.get("keep_alive"), "5m"))
         for key, attr in (
             ("name", "persona_name"),
             ("user_name", "persona_user_name"),
@@ -349,6 +370,7 @@ class Config:
 
     def __post_init__(self) -> None:
         json_kb_roots = self._apply_json_settings()
+        object.__setattr__(self, "ollama_keep_alive", validate_keep_alive(self.ollama_keep_alive, "5m"))
         if not self.whisper_model:
             env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
             local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"

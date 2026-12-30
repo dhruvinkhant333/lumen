@@ -109,7 +109,8 @@ class Milestone12HTests(unittest.TestCase):
             bridge_on = UIBridge(cfg_on, client=_SpyLLM())
             with patch.object(bridge_on.life, "prompt_note", return_value="making coffee at the study desk"):
                 bridge_on.run_chat("Hey Aria, morning coffee chat", "off", lambda _e, _d: None)
-            sys_prompt_on = captured[-1][0]["content"]
+            sys_prompt_on = captured[-1][-2]["content"]
+            self.assertNotIn("making coffee", captured[-1][0]["content"].lower())
             self.assertIn("making coffee", sys_prompt_on.lower())
             self.assertIn("STALE_LESSON_SHOULD_NOT_APPEAR", sys_prompt_on)
 

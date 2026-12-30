@@ -43,7 +43,7 @@ EmitFn = Callable[[str, dict[str, Any]], None]
 
 
 _LANG_RULES = {
-    "en": "STRICT REPLY LANGUAGE: Reply strictly in soft, warm, natural English only.",
+    "en": "Reply in natural English only.",
 }
 
 _LANG_INLINE_TAGS = {
@@ -166,7 +166,12 @@ def needs_datetime_grounding(user_text: str) -> bool:
     return bool(_DATE_TIME_QUERY_RE.search(str(user_text or "")))
 
 
-_ANTI_QUESTION_DIRECTIVE = "End this reply with a plain period (.). Do NOT include a question mark or ask a follow-up question."
+_ANTI_QUESTION_DIRECTIVE = "Keep the reply as a short, natural statement ending with a plain period."
+_GREETING_EXEMPT_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|heya|yo|sup|good\s+(?:morning|afternoon|evening|night))"
+    r"(?:[,\s]+(?:aria|paladin|mochi|there|friend))?[!.\s]*$",
+    re.IGNORECASE,
+)
 _CLARIFY_EXEMPT_RE = re.compile(
     r"\b(?:remind(?:er)?|schedule|alarm)\b.{0,50}\b(?:yesterday|last\s+(?:week|month|year|night)|ago)\b"
     r"|\b(?:yesterday|last\s+(?:week|month|year|night))\b.{0,50}\b(?:remind(?:er)?|schedule|alarm)\b"
@@ -177,11 +182,11 @@ _CLARIFY_EXEMPT_RE = re.compile(
 
 
 def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "") -> str:
-    """Emit a crisp period-ending cue on stop-request, prior assistant '?', or short non-question turns."""
+    """Emit a brief natural statement cue on stop-request, prior assistant '?', or short non-greeting turns."""
     raw = str(user_text or "").strip()
     if _STOP_QUESTIONS_RE.search(raw):
         return _ANTI_QUESTION_DIRECTIVE
-    if raw and _CLARIFY_EXEMPT_RE.search(raw):
+    if raw and (_GREETING_EXEMPT_RE.match(raw) or _CLARIFY_EXEMPT_RE.search(raw)):
         return ""
     assts = [_strip_expr_global(str(m.get("content") or "")).strip() for m in reversed(history or []) if str(m.get("role") or "").lower() == "assistant"]
     if assts and assts[0].endswith("?"):
@@ -1079,8 +1084,10 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                     "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
                 )
         turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
+        dyn_tail = dynamic_sys.strip()
+        trailing_sys = f"{dyn_tail}\n\n{turn_rule}" if dyn_tail else turn_rule
         prompt_history = _dedup_history_for_prompt(history)
-        msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *prompt_history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+        msgs = [{"role": "system", "content": static_sys}, *prompt_history, {"role": "system", "content": trailing_sys}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
         expr_emitted = False
         turn_expr = req_expr or vibe["expression_hint"]
         if is_showcase:

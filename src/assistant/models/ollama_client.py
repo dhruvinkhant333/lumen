@@ -48,6 +48,7 @@ class OllamaClient:
         num_predict: int = 512,
         timeout_s: int = 120,
         temperature: float | None = None,
+        keep_alive: str | int = "5m",
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.model = model
@@ -55,11 +56,23 @@ class OllamaClient:
         self.num_predict = num_predict
         self.timeout_s = timeout_s
         self.temperature = temperature
+        self.keep_alive: str | int = keep_alive
 
     def _is_loopback(self) -> bool:
         parsed = urlparse(self.endpoint)
         host = (parsed.hostname or "").lower()
         return parsed.scheme in {"http", "https"} and host in _LOOPBACK_HOSTS
+
+    def _endpoint_hostport(self) -> str:
+        parsed = urlparse(self.endpoint)
+        return parsed.netloc or parsed.hostname or self.endpoint
+
+    def _format_error(self, exc: Exception) -> str:
+        reason = getattr(exc, "reason", None)
+        low = f"{exc} {reason or ''}".lower()
+        if isinstance(exc, ConnectionRefusedError) or isinstance(reason, ConnectionRefusedError) or "connection refused" in low or "errno 111" in low:
+            return f"Ollama is offline on {self._endpoint_hostport()} (connection refused) — start it with 'ollama serve' and retry."
+        return f"Ollama error ({type(exc).__name__}): {exc}"
 
     def _build_payload(
         self,
@@ -73,6 +86,7 @@ class OllamaClient:
         num_predict: int | None = None,
         repeat_penalty: float | None = None,
         images: list[str] | None = None,
+        keep_alive: str | int | None = None,
     ) -> dict[str, Any]:
         clean_images = [img for img in (images or []) if isinstance(img, str) and img]
         out_messages = messages
@@ -107,6 +121,7 @@ class OllamaClient:
             "messages": out_messages,
             "stream": stream,
             "think": effective_think,
+            "keep_alive": self.keep_alive if keep_alive is None else keep_alive,
             "options": opts,
         }
         if response_format is not None:
@@ -187,7 +202,7 @@ class OllamaClient:
                 content = call(retry)
             return OllamaResult(ok=True, content=content, model=model)
         except _CLIENT_ERRORS as exc:
-            return OllamaResult(ok=False, error=f"Ollama offline or error: {exc}", model=model)
+            return OllamaResult(ok=False, error=self._format_error(exc), model=model)
 
     def chat(
         self,
@@ -200,6 +215,7 @@ class OllamaClient:
         num_predict: int | None = None,
         timeout_s: float | None = None,
         images: list[str] | None = None,
+        keep_alive: str | int | None = None,
     ) -> OllamaResult:
         """Send a non-streaming chat request to the local Ollama endpoint."""
         m = model or self.model
@@ -207,17 +223,55 @@ class OllamaClient:
         payload = self._build_payload(
             messages, m, stream=False, think=think,
             response_format=fmt, temperature=temperature, num_predict=num_predict,
-            images=images,
+            images=images, keep_alive=keep_alive,
         )
         return self._execute(payload, m, lambda p: self._post_chat(p, timeout_s=timeout_s))
 
-    def warmup_async(self, keep_alive: str = "10m") -> bool:
+    def ps(self, timeout_s: float = 1.5) -> dict[str, Any]:
+        """Query loopback GET /api/ps for currently loaded Ollama models."""
+        if not self._is_loopback():
+            return {"ok": False, "online": False, "loaded": False, "models": [], "error": "Only loopback Ollama endpoints are allowed."}
+        req = Request(f"{self.endpoint}/api/ps", method="GET")
+        try:
+            with urlopen(req, timeout=float(timeout_s)) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw_models = data.get("models", []) if isinstance(data, dict) else []
+            models = [
+                {
+                    "name": str(m.get("name") or m.get("model") or ""),
+                    "size_bytes": int(m["size"]) if isinstance(m.get("size"), int) else None,
+                    "size_vram_bytes": int(m["size_vram"]) if isinstance(m.get("size_vram"), int) else None,
+                    "expires_at": str(m.get("expires_at") or "") or None,
+                }
+                for m in raw_models
+                if isinstance(m, dict)
+            ]
+            return {"ok": True, "online": True, "loaded": bool(models), "models": models, "error": None}
+        except _CLIENT_ERRORS as exc:
+            return {"ok": False, "online": False, "loaded": False, "models": [], "error": self._format_error(exc)}
+
+    def unload(self, model: str | None = None, timeout_s: float = 10.0) -> OllamaResult:
+        """Send keep_alive=0 to /api/generate to unload a model from VRAM cleanly."""
+        m = model or self.model
+        if not self._is_loopback():
+            return OllamaResult(ok=False, error="Only loopback Ollama endpoints are allowed.", model=m)
+        body = json.dumps({"model": m, "prompt": "", "keep_alive": 0, "stream": False}).encode("utf-8")
+        req = Request(f"{self.endpoint}/api/generate", data=body, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urlopen(req, timeout=float(timeout_s)):
+                pass
+            return OllamaResult(ok=True, content="", model=m)
+        except _CLIENT_ERRORS as exc:
+            return OllamaResult(ok=False, error=self._format_error(exc), model=m)
+
+    def warmup_async(self, keep_alive: str | int | None = None) -> bool:
         """Send a tiny loopback /api/generate keep_alive ping in a daemon thread to avoid cold-load Turn 1."""
         if not self._is_loopback():
             return False
+        ka = self.keep_alive if keep_alive is None else keep_alive
 
         def _ping() -> None:
-            body = json.dumps({"model": self.model, "prompt": "", "keep_alive": keep_alive, "stream": False}).encode("utf-8")
+            body = json.dumps({"model": self.model, "prompt": "", "keep_alive": ka, "stream": False}).encode("utf-8")
             req = Request(f"{self.endpoint}/api/generate", data=body, headers={"Content-Type": "application/json"}, method="POST")
             try:
                 with urlopen(req, timeout=20.0):
@@ -241,6 +295,7 @@ class OllamaClient:
         repeat_penalty: float | None = None,
         num_predict: int | None = None,
         temperature: float | None = None,
+        keep_alive: str | int | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
@@ -248,6 +303,7 @@ class OllamaClient:
         payload = self._build_payload(
             messages, m, stream=True, think=think, response_format=fmt,
             temperature=temperature, repeat_penalty=repeat_penalty, num_predict=num_predict,
+            keep_alive=keep_alive,
         )
         return self._execute(
             payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)
