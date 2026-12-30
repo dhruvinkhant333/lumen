@@ -93,17 +93,35 @@ def _check_desktop_utils() -> list[dict[str, Any]]:
 
 
 def _check_knowledge(cfg: Config) -> dict[str, Any]:
+    from assistant.knowledge.semantic import CHUNKING_VERSION, DISTANCE_METRIC
+
     db_path, entries, vectors = cfg.knowledge_db_path, 0, 0
+    mismatch_reason = ""
     if db_path.is_file():
         try:
             with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
                 entries = int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
+                meta = {str(r[0]): str(r[1]) for r in conn.execute("SELECT key, value FROM meta")} if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() else {}
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_vectors'").fetchone():
                     vectors = int((conn.execute("SELECT COUNT(*) FROM knowledge_vectors").fetchone() or (0,))[0])
+                    if vectors > 0 and cfg.knowledge_semantic_enabled:
+                        stored_model = meta.get("embedding_model", "")
+                        stored_chunk = meta.get("chunking_version", "")
+                        stored_metric = meta.get("distance_metric", "")
+                        if not stored_model:
+                            mismatch_reason = "legacy unlabeled vectors (run Re-index KB / rebuild_vectors)"
+                        elif stored_model != cfg.knowledge_semantic_model:
+                            mismatch_reason = f"embedding model mismatch ({stored_model} != {cfg.knowledge_semantic_model}; run Re-index KB / rebuild_vectors)"
+                        elif stored_chunk and stored_chunk != CHUNKING_VERSION:
+                            mismatch_reason = f"chunking_version mismatch ({stored_chunk} != {CHUNKING_VERSION}; run Re-index KB / rebuild_vectors)"
+                        elif stored_metric and stored_metric != DISTANCE_METRIC:
+                            mismatch_reason = f"distance_metric mismatch ({stored_metric} != {DISTANCE_METRIC}; run Re-index KB / rebuild_vectors)"
         except sqlite3.Error as exc:
             return _item("Knowledge DB", "WARN", f"read error: {exc}")
     sem = semantic_status(enabled=cfg.knowledge_semantic_enabled, model_name=cfg.knowledge_semantic_model)
     detail = f"{entries} entries, {vectors} vectors, semantic={sem['backend']} ({sem['reason']})"
+    if mismatch_reason:
+        return _item("Knowledge DB", "WARN", f"{detail} | {mismatch_reason}")
     return _item("Knowledge DB", "PASS" if db_path.is_file() else "WARN", detail if db_path.is_file() else f"not initialized ({detail})")
 
 

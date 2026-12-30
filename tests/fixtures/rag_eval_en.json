@@ -1,0 +1,85 @@
+{
+  "description": "Self-contained English RAG evaluation corpus and 36 labeled queries (12 exact, 12 paraphrased conceptual, 12 true negative).",
+  "documents": [
+    {
+      "path": "src/auth/token_guard.py",
+      "content": "\"\"\"Loopback CSRF token verification and session cookie rotation.\"\"\"\n\ndef verify_csrf_token(header_val: str, expected_token: str) -> bool:\n    \"\"\"Compare X-Companion-Token header using constant-time digest check.\"\"\"\n    import secrets\n    if not header_val or not expected_token:\n        return False\n    return secrets.compare_digest(header_val, expected_token)\n\ndef rotate_session_secret(previous_secret: str) -> str:\n    \"\"\"Generate a fresh 32-byte urlsafe secret and invalidate old tokens.\"\"\"\n    import secrets\n    return secrets.token_urlsafe(32)\n"
+    },
+    {
+      "path": "src/audio/pipewire_capture.py",
+      "content": "\"\"\"PipeWire microphone capture wrapper with silence trimming.\"\"\"\n\nSAMPLE_RATE_HZ = 16000\nMAX_RECORDING_SECONDS = 45\n\ndef capture_pcm_clip(output_path: str, duration_cap_s: int = MAX_RECORDING_SECONDS) -> int:\n    \"\"\"Record mono 16kHz audio via pw-record until stopped or cap reached.\"\"\"\n    # Returns exit code from pw-record subprocess without shell interpolation.\n    return 0\n\ndef trim_leading_silence(pcm_bytes: bytes, threshold_db: float = -42.0) -> bytes:\n    \"\"\"Strip quiet room noise from the start of a voice clip before STT.\"\"\"\n    return pcm_bytes\n"
+    },
+    {
+      "path": "src/storage/wal_backup.py",
+      "content": "\"\"\"Atomic SQLite WAL checkpoint and snapshot backup utility.\"\"\"\n\ndef checkpoint_wal_database(db_path: str) -> str:\n    \"\"\"Flush pending write-ahead log pages with PRAGMA wal_checkpoint(TRUNCATE).\"\"\"\n    return 'wal_checkpoint_ok'\n\ndef verify_backup_integrity(backup_path: str) -> bool:\n    \"\"\"Run PRAGMA integrity_check on a copied snapshot file.\"\"\"\n    # Raises ERR_BACKUP_CORRUPT if integrity_check does not return ok.\n    return True\n"
+    },
+    {
+      "path": "src/gpu/power_monitor.py",
+      "content": "\"\"\"Read-only NVIDIA power state and thermal throttle observer.\"\"\"\n\ndef detect_p5_lock(pstate: str, mem_clock_mhz: int) -> bool:\n    \"\"\"Flag laptop GPUs stuck at P5 low memory clocks (<= 810 MHz) under load.\"\"\"\n    return pstate.upper() == 'P5' or (pstate.upper() != 'P8' and mem_clock_mhz <= 810)\n\ndef read_thermal_margin(temp_c: int, limit_c: int = 85) -> int:\n    \"\"\"Return degrees Celsius remaining before hardware thermal slowdown.\"\"\"\n    return limit_c - temp_c\n"
+    },
+    {
+      "path": "src/scheduler/reminders.py",
+      "content": "\"\"\"Local desktop reminder queue persisted in SQLite.\"\"\"\n\ndef schedule_desktop_reminder(label: str, delay_minutes: float) -> dict:\n    \"\"\"Persist a future notification; rejects negative delays with ERR_PAST_TIME.\"\"\"\n    if delay_minutes <= 0:\n        raise ValueError('ERR_PAST_TIME: reminder must be in the future')\n    return {'label': label, 'delay_minutes': delay_minutes}\n\ndef cancel_pending_reminder(reminder_id: int) -> bool:\n    \"\"\"Mark a queued reminder cancelled so the background worker skips it.\"\"\"\n    return reminder_id > 0\n"
+    },
+    {
+      "path": "src/network/ollama_loopback.py",
+      "content": "\"\"\"Strict loopback-only HTTP client for local LLM inference.\"\"\"\n\nLOOPBACK_ALLOWED_HOSTS = ('127.0.0.1', 'localhost', '::1')\n\ndef enforce_loopback_endpoint(url: str) -> bool:\n    \"\"\"Reject non-local URLs to guarantee offline-first privacy.\"\"\"\n    return '127.0.0.1' in url or 'localhost' in url\n\ndef unload_vram_model(endpoint: str, model_name: str) -> dict:\n    \"\"\"POST keep_alive=0 to /api/generate to release GPU memory immediately.\"\"\"\n    return {'model': model_name, 'keep_alive': 0}\n"
+    },
+    {
+      "path": "docs/privacy_boundaries.md",
+      "content": "# Privacy Boundaries\n\nAll user notes, chat history, and embeddings remain strictly on the local filesystem. No telemetry, analytics, or silent cloud uploads are ever performed.\n\n## Sensitive Path Blocking\n\nFiles matching `.env`, `.pem`, `.key`, SSH keys, or credential stores are blocked from indexing and tool reads.\n\n## Audit Logging\n\nEvery privileged or write-level tool execution appends an immutable JSON line to `data/audit.jsonl` recording decision and outcome.\n"
+    },
+    {
+      "path": "docs/kv_cache_notes.md",
+      "content": "# KV Prefix Cache Optimization\n\nKeep the initial system instruction byte-identical across consecutive chat turns so llama.cpp can reuse cached key-value attention states.\n\n## Trailing Dynamic Context\n\nPlace volatile items such as retrieved memories, mood hints, and turn rules right before the newest user message rather than mutating token zero.\n"
+    },
+    {
+      "path": "docs/voice_latency.md",
+      "content": "# Voice Latency Guide\n\nOn 6 GB laptop GPUs, keep speech-to-text (Whisper), text-to-speech (Kokoro), and document embeddings on the CPU so the language model keeps GPU memory headroom.\n\n## Sentence Streaming\n\nSynthesize audio sentence by sentence as tokens arrive so playback begins before the full paragraph finishes generating.\n"
+    },
+    {
+      "path": "docs/error_codes.md",
+      "content": "# Runtime Error Codes\n\n## ERR_MODEL_OFFLINE\n\nRaised when the local inference daemon is unreachable on port 11434. Start the daemon locally and retry.\n\n## ERR_DIM_MISMATCH\n\nRaised when stored vector dimensions differ from the active embedding model. Rebuild the vector index cleanly instead of mixing incompatible floats.\n"
+    }
+  ],
+  "queries": [
+    {"id": "ex01", "category": "exact", "query": "verify_csrf_token", "expected_paths": ["src/auth/token_guard.py"]},
+    {"id": "ex02", "category": "exact", "query": "rotate_session_secret", "expected_paths": ["src/auth/token_guard.py"]},
+    {"id": "ex03", "category": "exact", "query": "trim_leading_silence threshold_db", "expected_paths": ["src/audio/pipewire_capture.py"]},
+    {"id": "ex04", "category": "exact", "query": "SAMPLE_RATE_HZ 16000", "expected_paths": ["src/audio/pipewire_capture.py"]},
+    {"id": "ex05", "category": "exact", "query": "checkpoint_wal_database", "expected_paths": ["src/storage/wal_backup.py"]},
+    {"id": "ex06", "category": "exact", "query": "ERR_BACKUP_CORRUPT", "expected_paths": ["src/storage/wal_backup.py"]},
+    {"id": "ex07", "category": "exact", "query": "detect_p5_lock", "expected_paths": ["src/gpu/power_monitor.py"]},
+    {"id": "ex08", "category": "exact", "query": "ERR_PAST_TIME", "expected_paths": ["src/scheduler/reminders.py"]},
+    {"id": "ex09", "category": "exact", "query": "cancel_pending_reminder", "expected_paths": ["src/scheduler/reminders.py"]},
+    {"id": "ex10", "category": "exact", "query": "unload_vram_model keep_alive", "expected_paths": ["src/network/ollama_loopback.py"]},
+    {"id": "ex11", "category": "exact", "query": "ERR_MODEL_OFFLINE", "expected_paths": ["docs/error_codes.md"]},
+    {"id": "ex12", "category": "exact", "query": "ERR_DIM_MISMATCH", "expected_paths": ["docs/error_codes.md"]},
+
+    {"id": "co01", "category": "conceptual", "query": "how does the app stop forged browser requests from hitting local routes", "expected_paths": ["src/auth/token_guard.py"]},
+    {"id": "co02", "category": "conceptual", "query": "how do we cut out quiet background hum before transcribing speech", "expected_paths": ["src/audio/pipewire_capture.py"]},
+    {"id": "co03", "category": "conceptual", "query": "how to safely flush pending database transactions before copying the file", "expected_paths": ["src/storage/wal_backup.py"]},
+    {"id": "co04", "category": "conceptual", "query": "why would my laptop graphics card stay slow on low clocks while plugged in", "expected_paths": ["src/gpu/power_monitor.py"]},
+    {"id": "co05", "category": "conceptual", "query": "how much temperature headroom is left before overheating slows the chip", "expected_paths": ["src/gpu/power_monitor.py"]},
+    {"id": "co06", "category": "conceptual", "query": "what happens when someone tries to set an alarm in the past", "expected_paths": ["src/scheduler/reminders.py"]},
+    {"id": "co07", "category": "conceptual", "query": "how to free graphics memory right away without closing the daemon", "expected_paths": ["src/network/ollama_loopback.py"]},
+    {"id": "co08", "category": "conceptual", "query": "which kinds of secret files are automatically kept out of indexing", "expected_paths": ["docs/privacy_boundaries.md"]},
+    {"id": "co09", "category": "conceptual", "query": "where are privileged actions recorded for later inspection", "expected_paths": ["docs/privacy_boundaries.md"]},
+    {"id": "co10", "category": "conceptual", "query": "why should volatile memories not be placed at the start of the system prompt", "expected_paths": ["docs/kv_cache_notes.md"]},
+    {"id": "co11", "category": "conceptual", "query": "why run speech recognition and synthesis on processor cores instead of GPU", "expected_paths": ["docs/voice_latency.md"]},
+    {"id": "co12", "category": "conceptual", "query": "how does audio start playing before the entire answer is finished", "expected_paths": ["docs/voice_latency.md"]},
+
+    {"id": "neg01", "category": "negative", "query": "how to bake crusty sourdough bread with a Dutch oven", "expected_paths": []},
+    {"id": "neg02", "category": "negative", "query": "what is the offside rule in competitive rugby union", "expected_paths": []},
+    {"id": "neg03", "category": "negative", "query": "medieval plate armor forging techniques in fourteenth century Europe", "expected_paths": []},
+    {"id": "neg04", "category": "negative", "query": "annual federal capital gains tax brackets for married couples", "expected_paths": []},
+    {"id": "neg05", "category": "negative", "query": "mineral composition of Martian basaltic regolith craters", "expected_paths": []},
+    {"id": "neg06", "category": "negative", "query": "best fertilizer ratio for blooming orchid roots indoors", "expected_paths": []},
+    {"id": "neg07", "category": "negative", "query": "classical violin bow rosining routine for humid summers", "expected_paths": []},
+    {"id": "neg08", "category": "negative", "query": "scuba diving decompression stops after forty meters", "expected_paths": []},
+    {"id": "neg09", "category": "negative", "query": "difference between espresso crema and cold brew acidity", "expected_paths": []},
+    {"id": "neg10", "category": "negative", "query": "migratory flight patterns of Arctic terns across oceans", "expected_paths": []},
+    {"id": "neg11", "category": "negative", "query": "how to tune a wooden acoustic guitar to drop D", "expected_paths": []},
+    {"id": "neg12", "category": "negative", "query": "origami crane paper folding sequence step diagram", "expected_paths": []}
+  ]
+}
