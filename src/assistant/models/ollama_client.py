@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -23,6 +23,48 @@ class OllamaResult:
     content: str = ""
     error: str | None = None
     model: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _normalize_tool_calls(raw_calls: Any) -> list[dict[str, Any]]:
+    """Normalize Ollama message.tool_calls entries (dict or JSON-string arguments)."""
+    if not isinstance(raw_calls, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_calls:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function")
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, dict):
+            args: dict[str, Any] = dict(raw_args)
+        elif isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args) if raw_args.strip() else {}
+                args = parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                args = {}
+        else:
+            args = {}
+        entry: dict[str, Any] = {"name": name, "arguments": args}
+        if item.get("id"):
+            entry["id"] = str(item["id"])
+        out.append(entry)
+    return out
+
+
+def _extract_tool_calls(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    message = data.get("message")
+    if not isinstance(message, dict):
+        return []
+    return _normalize_tool_calls(message.get("tool_calls"))
 
 
 def _extract_content(data: Any) -> str:
@@ -87,6 +129,7 @@ class OllamaClient:
         repeat_penalty: float | None = None,
         images: list[str] | None = None,
         keep_alive: str | int | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         clean_images = [img for img in (images or []) if isinstance(img, str) and img]
         out_messages = messages
@@ -126,6 +169,8 @@ class OllamaClient:
         }
         if response_format is not None:
             payload["format"] = response_format
+        if tools:
+            payload["tools"] = list(tools)
         return payload
 
     def _build_request(self, payload: dict[str, Any]) -> Request:
@@ -147,18 +192,20 @@ class OllamaClient:
             pass
         return "think" in err_body.lower()
 
-    def _post_chat(self, payload: dict[str, Any], timeout_s: float | None = None) -> str:
+    def _post_chat(self, payload: dict[str, Any], timeout_s: float | None = None) -> tuple[str, list[dict[str, Any]]]:
         t = self.timeout_s if timeout_s is None else float(timeout_s)
         with urlopen(self._build_request(payload), timeout=t) as resp:
-            return _extract_content(json.loads(resp.read().decode("utf-8")))
+            data = json.loads(resp.read().decode("utf-8"))
+            return _extract_content(data), _extract_tool_calls(data)
 
     def _stream_chat(
         self,
         payload: dict[str, Any],
         on_token: Callable[[str], None] | None,
         on_thinking: Callable[[], None] | None = None,
-    ) -> str:
+    ) -> tuple[str, list[dict[str, Any]]]:
         chunks: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
         notified_think = False
         with urlopen(self._build_request(payload), timeout=self.timeout_s) as resp:
             for raw_line in resp:
@@ -176,6 +223,9 @@ class OllamaClient:
                 ):
                     notified_think = True
                     on_thinking()
+                chunk_calls = _extract_tool_calls(chunk)
+                if chunk_calls:
+                    tool_calls.extend(chunk_calls)
                 token = _extract_content(chunk)
                 if token:
                     chunks.append(token)
@@ -183,10 +233,10 @@ class OllamaClient:
                         on_token(token)
                 if chunk.get("done"):
                     break
-        return "".join(chunks)
+        return "".join(chunks), tool_calls
 
     def _execute(
-        self, payload: dict[str, Any], model: str, call: Callable[[dict[str, Any]], str]
+        self, payload: dict[str, Any], model: str, call: Callable[[dict[str, Any]], Any]
     ) -> OllamaResult:
         if not self._is_loopback():
             return OllamaResult(
@@ -194,13 +244,17 @@ class OllamaClient:
             )
         try:
             try:
-                content = call(payload)
+                raw_res = call(payload)
             except HTTPError as exc:
                 if not self._should_retry_think(exc, payload):
                     raise
                 retry = {k: v for k, v in payload.items() if k != "think"}
-                content = call(retry)
-            return OllamaResult(ok=True, content=content, model=model)
+                raw_res = call(retry)
+            if isinstance(raw_res, tuple) and len(raw_res) == 2:
+                content, tool_calls = raw_res
+            else:
+                content, tool_calls = str(raw_res), []
+            return OllamaResult(ok=True, content=content, model=model, tool_calls=list(tool_calls))
         except _CLIENT_ERRORS as exc:
             return OllamaResult(ok=False, error=self._format_error(exc), model=model)
 
@@ -216,6 +270,7 @@ class OllamaClient:
         timeout_s: float | None = None,
         images: list[str] | None = None,
         keep_alive: str | int | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> OllamaResult:
         """Send a non-streaming chat request to the local Ollama endpoint."""
         m = model or self.model
@@ -223,7 +278,7 @@ class OllamaClient:
         payload = self._build_payload(
             messages, m, stream=False, think=think,
             response_format=fmt, temperature=temperature, num_predict=num_predict,
-            images=images, keep_alive=keep_alive,
+            images=images, keep_alive=keep_alive, tools=tools,
         )
         return self._execute(payload, m, lambda p: self._post_chat(p, timeout_s=timeout_s))
 
@@ -296,6 +351,7 @@ class OllamaClient:
         num_predict: int | None = None,
         temperature: float | None = None,
         keep_alive: str | int | None = None,
+        tools: list[dict[str, Any]] | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
@@ -303,7 +359,7 @@ class OllamaClient:
         payload = self._build_payload(
             messages, m, stream=True, think=think, response_format=fmt,
             temperature=temperature, repeat_penalty=repeat_penalty, num_predict=num_predict,
-            keep_alive=keep_alive,
+            keep_alive=keep_alive, tools=tools,
         )
         return self._execute(
             payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)
