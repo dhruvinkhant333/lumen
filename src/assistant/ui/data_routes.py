@@ -287,6 +287,38 @@ def _maybe_emit_hint(memory: MemoryStore, user_text: str, emit: EmitFn) -> None:
     if cand is not None and not memory.has_memory_verbatim(cand[1]):
         emit("memory_hint", {"category": cand[0], "content": cand[1]})
 
+
+def maybe_emit_escalation_hint(
+    cfg: Config,
+    message: str,
+    emit: EmitFn,
+    *,
+    kb_hits: int = 0,
+    attached_files: int = 0,
+    history_len: int = 0,
+) -> Any:
+    """Emit advisory escalation_hint SSE event on Local turns when opted in."""
+    if not bool(getattr(cfg, "routing_suggest_cloud", False)):
+        return None
+    from assistant.models.complexity_router import score_turn_complexity
+    decision = score_turn_complexity(
+        message,
+        kb_hits=kb_hits,
+        attached_files=attached_files,
+        history_len=history_len,
+        threshold=getattr(cfg, "routing_complexity_threshold", 0.65),
+    )
+    if decision.tier == "cloud_suggested":
+        emit("escalation_hint", {
+            "tier": decision.tier,
+            "score": decision.score,
+            "threshold": decision.threshold,
+            "reasons": list(decision.reasons),
+            "prompt": message,
+            "latency_ms": decision.latency_ms,
+        })
+    return decision
+
 def kb_count(self) -> int:
     if not self.cfg.knowledge_db_path.is_file(): return 0
     try:
@@ -578,6 +610,10 @@ def get_settings(self) -> dict[str, Any]:
     return {
         "ui": {"stage_mode": self.cfg.ui_stage_mode},
         "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
+        "routing": {
+            "suggest_cloud": bool(self.cfg.routing_suggest_cloud),
+            "complexity_threshold": float(self.cfg.routing_complexity_threshold),
+        },
         "desktop": {"confirm_open_app": bool(self.cfg.desktop_confirm_open_app)},
         "voice": {
             "provider": self.cfg.voice_provider,
@@ -619,6 +655,8 @@ def update_settings(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             existing = {}
     new_stage_mode = self.cfg.ui_stage_mode
     new_confirm = self.cfg.desktop_confirm_open_app
+    new_suggest_cloud = self.cfg.routing_suggest_cloud
+    new_complexity_thresh = self.cfg.routing_complexity_threshold
     new_mode = self.life.mode
     new_place = self.life.place_id
     new_folders_only = self.life.folders_only
@@ -636,6 +674,15 @@ def update_settings(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     if isinstance(body.get("desktop"), dict) and isinstance(body["desktop"].get("confirm_open_app"), bool):
         new_confirm = body["desktop"]["confirm_open_app"]
         existing.setdefault("desktop", {})["confirm_open_app"] = new_confirm
+    if isinstance(body.get("routing"), dict):
+        from assistant.models.complexity_router import clamp_complexity_threshold
+        r_body = body["routing"]
+        if isinstance(r_body.get("suggest_cloud"), bool):
+            new_suggest_cloud = r_body["suggest_cloud"]
+            existing.setdefault("routing", {})["suggest_cloud"] = new_suggest_cloud
+        if "complexity_threshold" in r_body:
+            new_complexity_thresh = clamp_complexity_threshold(r_body.get("complexity_threshold"), default=new_complexity_thresh)
+            existing.setdefault("routing", {})["complexity_threshold"] = new_complexity_thresh
     if isinstance(body.get("voice"), dict):
         v_body = body["voice"]
         if isinstance(v_body.get("thinking_fillers"), bool):
@@ -688,7 +735,7 @@ def update_settings(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 500, {"ok": False, "error": f"Could not save settings: {exc}"}
     prev_fillers = self.thinking_fillers
     self.thinking_fillers = new_fillers
-    self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, whisper_model=new_stt_model, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
+    self.cfg = _cfg_with(self.cfg, ui_stage_mode=new_stage_mode, desktop_confirm_open_app=new_confirm, routing_suggest_cloud=new_suggest_cloud, routing_complexity_threshold=new_complexity_thresh, voice_thinking_fillers=new_fillers, voice_provider=new_provider, voice_kokoro_voice=new_kokoro_voice, whisper_model=new_stt_model, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
     self.life.cfg = self.cfg
     if (not prev_fillers) and new_fillers:
         self.warm_fillers()

@@ -952,6 +952,41 @@ function renderMemoryHint(category, content) {
   feed.scrollTop = feed.scrollHeight;
 }
 
+function renderEscalationHint(data, fallbackPrompt, anchorWrap) {
+  const prompt = String(data?.prompt || fallbackPrompt || "").trim();
+  if (!prompt) return;
+  const reasons = Array.isArray(data?.reasons) ? data.reasons.filter(Boolean) : [];
+  const score = typeof data?.score === "number" ? data.score.toFixed(2) : "";
+  const tooltip = [
+    reasons.length ? `Signals: ${reasons.join(", ")}` : "Complex prompt detected",
+    score ? `Score: ${score}` : "",
+    "Opens redacted preview before sending anything.",
+  ].filter(Boolean).join(" · ");
+
+  const chip = document.createElement("div");
+  chip.className = "escalation-hint-chip";
+  chip.title = tooltip;
+  const escalateBtn = document.createElement("button");
+  escalateBtn.type = "button";
+  escalateBtn.className = "hint-btn escalation-btn";
+  escalateBtn.textContent = "Complex task · Escalate to Cloud (Preview)";
+  escalateBtn.title = tooltip;
+  escalateBtn.addEventListener("click", () => {
+    hybridVision.openCloudPreview(prompt);
+  });
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "hint-btn escalation-dismiss";
+  dismissBtn.textContent = "×";
+  dismissBtn.setAttribute("aria-label", "Dismiss escalation suggestion");
+  dismissBtn.title = "Dismiss";
+  dismissBtn.addEventListener("click", () => chip.remove());
+  chip.append(escalateBtn, dismissBtn);
+  if (anchorWrap && anchorWrap.parentNode === feed) anchorWrap.insertAdjacentElement("afterend", chip);
+  else feed.appendChild(chip);
+  feed.scrollTop = feed.scrollHeight;
+}
+
 async function consumeSSE(res, onEvent) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -1167,6 +1202,7 @@ async function sendChat(message, opts = {}) {
         feed.scrollTop = feed.scrollHeight;
       } else if (ev === "confirm") showConfirm(data);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
+      else if (ev === "escalation_hint") renderEscalationHint(data, message, assistant.wrap);
       else if (ev === "error") {
         assistant.wrap.className = "bubble error";
         assistant.body.textContent = data.message || "Error.";

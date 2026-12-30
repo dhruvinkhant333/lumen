@@ -1,0 +1,227 @@
+{
+  "version": 1,
+  "language": "en",
+  "threshold": 0.65,
+  "cases": [
+    {
+      "id": "local_01",
+      "label": "local",
+      "category": "greeting",
+      "message": "Hey Aria, how is your evening going?"
+    },
+    {
+      "id": "local_02",
+      "label": "local",
+      "category": "greeting",
+      "message": "Good morning! Ready to get some work done."
+    },
+    {
+      "id": "local_03",
+      "label": "local",
+      "category": "daily_chat",
+      "message": "I am pretty tired after that long commute today."
+    },
+    {
+      "id": "local_04",
+      "label": "local",
+      "category": "daily_chat",
+      "message": "Tell me a quick dry joke to lighten the mood."
+    },
+    {
+      "id": "local_05",
+      "label": "local",
+      "category": "reminder",
+      "message": "Remind me at 5pm to stretch and drink water."
+    },
+    {
+      "id": "local_06",
+      "label": "local",
+      "category": "reminder",
+      "message": "What reminders do I have pending for tomorrow?"
+    },
+    {
+      "id": "local_07",
+      "label": "local",
+      "category": "short_lookup",
+      "message": "What is the difference between a Python tuple and a list?"
+    },
+    {
+      "id": "local_08",
+      "label": "local",
+      "category": "short_lookup",
+      "message": "How do I reverse a string in Python?"
+    },
+    {
+      "id": "local_09",
+      "label": "local",
+      "category": "short_lookup",
+      "message": "What HTTP status code means Too Many Requests?"
+    },
+    {
+      "id": "local_10",
+      "label": "local",
+      "category": "short_lookup",
+      "message": "How do I list listening TCP ports on Linux?"
+    },
+    {
+      "id": "local_11",
+      "label": "local",
+      "category": "single_snippet",
+      "message": "What does this snippet print?\n```python\nnums = [1, 2, 3]\nprint([n * n for n in nums])\n```"
+    },
+    {
+      "id": "local_12",
+      "label": "local",
+      "category": "single_snippet",
+      "message": "Can you simplify this helper function?\n```python\ndef is_even(n):\n    if n % 2 == 0:\n        return True\n    return False\n```"
+    },
+    {
+      "id": "local_13",
+      "label": "local",
+      "category": "kb_lookup",
+      "message": "Where is `validate_cloud_url` defined in this repo?",
+      "kb_hits": 2
+    },
+    {
+      "id": "local_14",
+      "label": "local",
+      "category": "kb_lookup",
+      "message": "Summarize what `config.py` sets for default Ollama temperature.",
+      "kb_hits": 2
+    },
+    {
+      "id": "local_15",
+      "label": "local",
+      "category": "desktop",
+      "message": "Open VS Code for me."
+    },
+    {
+      "id": "local_16",
+      "label": "local",
+      "category": "concept",
+      "message": "Give me a quick one-paragraph summary of how DNS caching works."
+    },
+    {
+      "id": "local_17",
+      "label": "local",
+      "category": "concept",
+      "message": "What is a TypeError in Python in simple terms?"
+    },
+    {
+      "id": "local_18",
+      "label": "local",
+      "category": "daily_chat",
+      "message": "Remember that I prefer dark themes and concise answers."
+    },
+    {
+      "id": "cloud_01",
+      "label": "cloud_suggested",
+      "category": "stack_trace",
+      "message": "Why is this crashing on shutdown?\nTraceback (most recent call last):\n  File \"src/app/server.py\", line 142, in serve\n    self.pool.join()\n  File \"src/app/workers.py\", line 88, in join\n    t.join(timeout=5)\nRuntimeError: cannot join current thread"
+    },
+    {
+      "id": "cloud_02",
+      "label": "cloud_suggested",
+      "category": "stack_trace",
+      "message": "Debug this Node crash:\nTypeError: Cannot read properties of undefined (reading 'session')\n    at handleAuth (/srv/app/auth.js:44:17)\n    at Router.dispatch (/srv/app/router.js:120:9)\n    at processTicksAndRejections (node:internal/process/task_queues:95:5)"
+    },
+    {
+      "id": "cloud_03",
+      "label": "cloud_suggested",
+      "category": "stack_trace",
+      "message": "Fix this Rust compiler error:\nerror[E0502]: cannot borrow `*self.cache` as mutable because it is also borrowed as immutable\n  --> src/engine/store.rs:73:9\n  --> src/engine/index.rs:19:4"
+    },
+    {
+      "id": "cloud_04",
+      "label": "cloud_suggested",
+      "category": "stack_trace",
+      "message": "Our C++ binary hits a segmentation fault under load. undefined reference to `WorkerPool::flush()` appears when linking `src/pool.cpp`, `src/queue.cpp`, and `src/main.cpp`."
+    },
+    {
+      "id": "cloud_05",
+      "label": "cloud_suggested",
+      "category": "multi_file_refactor",
+      "message": "Refactor authentication and session validation across files `src/auth/jwt.py`, `src/api/middleware.py`, and `src/api/routes.py` without breaking existing tests."
+    },
+    {
+      "id": "cloud_06",
+      "label": "cloud_suggested",
+      "category": "multi_file_refactor",
+      "message": "Help me split this monolith service into decoupled modules across `src/billing/core.py`, `src/billing/webhooks.py`, and `src/billing/ledger.py` with a clear rollback plan."
+    },
+    {
+      "id": "cloud_07",
+      "label": "cloud_suggested",
+      "category": "multi_file_refactor",
+      "message": "Extract module boundaries and refactor shared state management across multiple files in our frontend (`app.js`, `settings.js`, `hybrid_vision.js`)."
+    },
+    {
+      "id": "cloud_08",
+      "label": "cloud_suggested",
+      "category": "architecture",
+      "message": "Design a distributed rate limiter architecture supporting sliding windows, Redis failover, and idempotency keys. Compare trade-offs and failure modes."
+    },
+    {
+      "id": "cloud_09",
+      "label": "cloud_suggested",
+      "category": "architecture",
+      "message": "Write a system architecture design doc for an event-driven ingestion pipeline using CQRS, dead-letter queues, and high availability across two regions."
+    },
+    {
+      "id": "cloud_10",
+      "label": "cloud_suggested",
+      "category": "concurrency",
+      "message": "Investigate this intermittent deadlock and race condition when two asyncio tasks acquire the lock in opposite order in `src/sync/manager.py` and `src/sync/worker.py`."
+    },
+    {
+      "id": "cloud_11",
+      "label": "cloud_suggested",
+      "category": "concurrency",
+      "message": "How do we make this shared ring buffer lock-free and thread-safe without starvation or memory ordering bugs under heavy multi-producer contention?"
+    },
+    {
+      "id": "cloud_12",
+      "label": "cloud_suggested",
+      "category": "schema_migration",
+      "message": "Plan a zero-downtime database migration to split our 200M-row `events` table with composite index changes, batched backfill, and a safe rollback strategy."
+    },
+    {
+      "id": "cloud_13",
+      "label": "cloud_suggested",
+      "category": "schema_migration",
+      "message": "Analyze this Postgres EXPLAIN ANALYZE query plan for our N+1 query regression and write the Alembic schema migration with partitioning."
+    },
+    {
+      "id": "cloud_14",
+      "label": "cloud_suggested",
+      "category": "formal_proof",
+      "message": "Give a formal proof by induction that our union-find implementation with path compression and union by rank satisfies its amortized analysis bound."
+    },
+    {
+      "id": "cloud_15",
+      "label": "cloud_suggested",
+      "category": "formal_proof",
+      "message": "Derive the Lagrangian dual and prove that strong duality holds for this convex quadratic optimization problem."
+    },
+    {
+      "id": "cloud_16",
+      "label": "cloud_suggested",
+      "category": "security_audit",
+      "message": "Run a deep security audit and threat model on our OAuth callback, CSRF middleware, and SQL query builders to identify auth bypass or SSRF vulnerabilities."
+    },
+    {
+      "id": "cloud_17",
+      "label": "cloud_suggested",
+      "category": "perf_audit",
+      "message": "Perform a performance audit on this flamegraph and memory profiling summary to diagnose our p99 latency bottleneck and cache invalidation storms."
+    },
+    {
+      "id": "cloud_18",
+      "label": "cloud_suggested",
+      "category": "high_context_code",
+      "message": "Compare these two implementations across `src/parser.py`, `src/ast_nodes.py`, and `src/eval.py` and explain subtle edge cases causing divergent outputs.\n```python\nclass Node:\n    def __init__(self, op, left=None, right=None):\n        self.op = op\n        self.left = left\n        self.right = right\n    def eval(self, env):\n        if self.op == 'const':\n            return self.left\n        if self.op == 'var':\n            return env[self.left]\n        lv = self.left.eval(env)\n        rv = self.right.eval(env)\n        return lv + rv if self.op == '+' else lv * rv\n```",
+      "kb_hits": 4,
+      "attached_files": 3
+    }
+  ]
+}
