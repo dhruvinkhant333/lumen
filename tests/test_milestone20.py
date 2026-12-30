@@ -135,25 +135,37 @@ class Milestone20Tests(unittest.TestCase):
         text = dry_buf.getvalue()
         self.assertIn("[Desktop Entry]", text)
         self.assertIn(f"Exec={launcher}", text)
+        self.assertIn("Icon=", text)
+        self.assertIn("icons/hicolor/512x512/apps/lumen.png", text)
 
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": tmp}):
+            with (
+                mock.patch.dict(os.environ, {"XDG_DATA_HOME": tmp}),
+                mock.patch.object(installer, "refresh_desktop_cache") as mock_refresh,
+            ):
                 expected = Path(tmp) / "applications" / "aria-companion.desktop"
+                expected_icon = Path(tmp) / "icons" / "hicolor" / "512x512" / "apps" / "lumen.png"
                 inst_buf = io.StringIO()
                 with redirect_stdout(inst_buf):
                     rc_inst = installer.main([])
                 self.assertEqual(rc_inst, 0)
                 self.assertTrue(expected.is_file())
+                self.assertTrue(expected_icon.is_file())
+                self.assertEqual(expected_icon.read_bytes(), (REPO_ROOT / "src" / "assistant" / "ui" / "static" / "lumen-icon.png").read_bytes())
                 content = expected.read_text(encoding="utf-8")
                 self.assertIn("[Desktop Entry]", content)
                 self.assertIn(f"Exec={launcher}", content)
+                self.assertIn(f"Icon={expected_icon}", content)
                 self.assertIn("Meta+Shift+A", inst_buf.getvalue())
+                mock_refresh.assert_called_with(expected.parent)
 
                 uninst_buf = io.StringIO()
                 with redirect_stdout(uninst_buf):
                     rc_uninst = installer.main(["--uninstall"])
                 self.assertEqual(rc_uninst, 0)
                 self.assertFalse(expected.exists())
+                self.assertFalse(expected_icon.exists())
+                self.assertEqual(mock_refresh.call_count, 2)
 
     def test_launch_companion_syntax_executable_and_exports(self) -> None:
         launcher = REPO_ROOT / "scripts" / "launch_companion.sh"
