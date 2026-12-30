@@ -1,8 +1,13 @@
-# Personal AI Companion
+# Lumen
 
-> **Note:** "Personal AI Companion" is a working title only. No final product name or branding has been chosen.
+Offline-first Fedora desktop AI companion (default starter persona: Aria).
 
-A local-first, offline-capable personal AI companion built for daily Fedora Linux desktop use with pure Python stdlib core services.
+## Quickstart & Bring Your Own Avatar (.vrm)
+
+- **Local LLM:** Install Ollama and pull the default model with `ollama pull qwen3.5:4b`.
+- **Avatar (.vrm):** Drop any VRM 0.x/1.0 avatar (e.g. from VRoid Studio) into `data/entities/aria/avatar.vrm`, or add custom companions in `Settings -> Assistant -> Companions`.
+- **Optional Hybrid Semantic Search:** Install `fastembed` in `.venv` for CPU-only hybrid semantic search (BM25 + RRF); otherwise search runs cleanly on SQLite FTS5.
+- **License:** MIT License ([`LICENSE`](LICENSE)).
 
 ## V1.0 Capabilities
 
