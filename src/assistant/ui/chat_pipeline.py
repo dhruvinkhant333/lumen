@@ -50,6 +50,27 @@ _LANG_INLINE_TAGS = {
     "en": "",
 }
 
+STUDY_MODES = ("off", "explore", "quiz", "debug")
+_STUDY_MODE_NOTES: dict[str, str] = {
+    "explore": "Study mode (Explore): Explain concepts step-by-step from first principles using indexed KB citations when available; keep answers clear and structured.",
+    "quiz": "Study mode (Quiz): Ask ONE focused, grounded question at a time from the topic/KB, wait for the user's answer, then grade concisely with the exact correction.",
+    "debug": "Study mode (Debug): Diagnose root cause first, cite exact file:line from KB if present, and give minimal verifiable fix steps.",
+}
+
+
+def normalize_study_mode(raw: Any, default: str = "off") -> str:
+    """Normalize study_mode to off/explore/quiz/debug."""
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in STUDY_MODES:
+            return val
+    return default if default in STUDY_MODES else "off"
+
+
+def build_study_mode_note(mode: Any) -> str:
+    """Return the compact transient system note for an active study mode (<= 35 words)."""
+    return _STUDY_MODE_NOTES.get(normalize_study_mode(mode), "")
+
 def _norm_lang(raw: Any, default: str = "en") -> str:
     return "en"
 
@@ -819,10 +840,14 @@ def _run_cloud_approved_chat(self, message: str, sid: str, ent_id: str, memory: 
         emit("done", {"reply": "", "lang": "en", "route": "cloud", "user_text": message})
 
 
-def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_fn: Callable[..., Any] | None = None, route_mode: str = "local", approved_preview: bool = False) -> None:
+def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_fn: Callable[..., Any] | None = None, route_mode: str = "local", approved_preview: bool = False, study_mode: str | None = None) -> None:
     mode = think_mode if think_mode in {"auto", "on", "off"} else self.think_mode
     active_lang = "en"
     rm = str(route_mode or "local").strip().lower()
+    with self.lock:
+        if study_mode is not None:
+            self.study_mode = normalize_study_mode(study_mode)
+        active_study_mode = normalize_study_mode(getattr(self, "study_mode", "off"))
     if rm == "cloud":
         memory, sid = MemoryStore(self.cfg.memory_db_path), self._current_session_id()
         self.tl.emit = emit
@@ -1006,8 +1031,9 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         vibe_part = f"\n\n{format_vibe_note(vibe)}"
         style_part = self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
         anti_rep = build_anti_repetition_note(history)
-        anti_q = build_anti_question_note(history, effective_msg)
+        anti_q = "" if active_study_mode == "quiz" else build_anti_question_note(history, effective_msg)
         anti_rep_part = f"\n\n{anti_rep}" if anti_rep else ""
+        study_note = build_study_mode_note(active_study_mode)
         if want_speak:
             emit("voice_pending", {"voiced": True, "lang": active_lang, "vibe": vibe_name})
         static_sys, dynamic_sys = build_prompt_parts(
@@ -1042,7 +1068,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                     f' Do NOT pretend to do this arm/hand action; the "{clip_label}" gesture clip is NOT loaded on disk yet. '
                     "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
                 )
-        turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + req_expr_note + unrigged_note
+        turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
         prompt_history = _dedup_history_for_prompt(history)
         msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *prompt_history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
         expr_emitted = False
@@ -1125,7 +1151,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             if pipe_streamer is not None:
                 pipe_streamer.set_pending_expression(expr)
         chat_think = False if orig_speak_mode in {"say_exact", "repeat_last"} else (should_think(effective_msg, mode) and active_ent["kind"] != "pet")
-        chat_num_predict = pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
+        chat_num_predict = None if active_study_mode != "off" else pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
         chat_temp = _vibe_temperature(vibe_name, has_tools=bool(kb_hits))
         if req_expr:
             chat_num_predict = min(chat_num_predict, 56)
@@ -1239,6 +1265,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         self.set_state("IDLE")
         self.tl.emit = None
         done_payload: dict[str, Any] = {"reply": reply, "lang": active_lang, "vibe": vibe_name, "user_text": message}
+        if active_study_mode != "off":
+            done_payload["study_mode"] = active_study_mode
         if turn_cancelled or self.cancel_event.is_set():
             done_payload["cancelled"] = True
         emit("done", done_payload)

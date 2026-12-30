@@ -430,6 +430,7 @@
                 <span class="info-k">KB</span><span id="info-kb" class="info-v">—</span>
                 <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
                 <span class="info-k">STT</span><span id="info-stt" class="info-v">—</span>
+                <span class="info-k">Custom Tools</span><span id="info-custom-tools" class="info-v">0 loaded</span>
               </div>
               <button type="button" id="reindex-btn" class="hud-btn hub-span-full justify-start" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
             </div>
@@ -473,6 +474,14 @@
             <button type="button" class="popover-item route-btn active" role="menuitemradio" data-route-mode="local" aria-checked="true" aria-pressed="true">Local</button>
             <button type="button" class="popover-item route-btn" role="menuitemradio" data-route-mode="cloud" aria-checked="false" aria-pressed="false">Cloud</button>
             <button type="button" class="popover-item route-btn" role="menuitemradio" data-route-mode="handoff" aria-checked="false" aria-pressed="false">Handoff</button>
+            <div class="popover-sep" role="separator"></div>
+            <div class="popover-label" aria-hidden="true">Study</div>
+            <div class="popover-study-row" role="group" aria-label="Study mode">
+              <button type="button" class="popover-study-btn active" data-study-mode="off" aria-pressed="true">Off</button>
+              <button type="button" class="popover-study-btn" data-study-mode="explore" aria-pressed="false">Explore</button>
+              <button type="button" class="popover-study-btn" data-study-mode="quiz" aria-pressed="false">Quiz</button>
+              <button type="button" class="popover-study-btn" data-study-mode="debug" aria-pressed="false">Debug</button>
+            </div>
             <div class="popover-sep" role="separator"></div>
             <button type="button" id="btn-handoff-pack" class="popover-item" role="menuitem" title="Build Antigravity context pack (data/context_pack.md)">Context Pack</button>
           </div>

@@ -78,6 +78,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const infoKb = document.getElementById("info-kb");
   const infoVoice = document.getElementById("info-voice");
   const infoStt = document.getElementById("info-stt");
+  const infoCustomTools = document.getElementById("info-custom-tools");
   const infoPersona = document.getElementById("info-persona");
 
   let lastWorld = null;
@@ -501,6 +502,20 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       }
       if (data.features && typeof data.features.worlds_3d === "boolean") {
         setWorldsEnabled(data.features.worlds_3d);
+      }
+      if (infoCustomTools) {
+        try {
+          const ctRes = await fetch("/api/tools/custom", { cache: "no-store" });
+          if (ctRes.ok) {
+            const ct = await ctRes.json();
+            const list = Array.isArray(ct.tools) ? ct.tools : [];
+            const warns = Array.isArray(ct.warnings) ? ct.warnings : [];
+            const names = list.map((t) => t.name).join(", ");
+            const warnNote = warns.length ? ` (${warns.length} skipped)` : "";
+            infoCustomTools.textContent = list.length ? `${list.length} (${names})${warnNote}` : `0 loaded${warnNote}`;
+            infoCustomTools.title = warns.join("\n");
+          }
+        } catch (_e) {}
       }
     } catch (_e) {}
   }

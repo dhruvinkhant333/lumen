@@ -71,6 +71,7 @@ class UIBridge:
         self.cfg, self._client_override, self.confirm_timeout_s = cfg, client, confirm_timeout_s
         self.token, self.lock, self.tl = secrets.token_urlsafe(16), threading.Lock(), threading.local()
         self.state, self.think_mode, self.pending = "IDLE", "auto", None
+        self.study_mode: str = "off"
         self.rec_proc: subprocess.Popen[bytes] | None = None
         self.rec_wav: Path | None = None
         self.rec_lang, self.last_voice = "auto", None
@@ -205,6 +206,7 @@ class UIBridge:
             old_sid = self.session_id
             self.session_id = sid
             self.typed_voice_mode = False
+            self.study_mode = "off"
         self._consolidate_async(old_sid)
         return {"ok": True, "session_id": sid}
 
@@ -305,6 +307,7 @@ class UIBridge:
     def get_audit(self, limit: int = 20): return _data.get_audit(self, limit)
     def _on_grant(self, tool: str, tier: str): return _data._on_permission_grant(self, tool, tier)
     def get_permissions(self): return _data.get_permissions(self)
+    def get_custom_tools(self): return _data.get_custom_tools(self)
     def revoke_permission(self, tool: str): return _data.revoke_permission(self, tool)
     def list_jobs(self, limit: int = 20): return _data.list_jobs(self, limit)
     def submit_job(self, kind: str): return _data.submit_job(self, kind)
@@ -321,8 +324,8 @@ class UIBridge:
     def _apply_envelope_meta(self, meta: dict[str, Any], emit: EmitFn, ent_id: str): return _chat._apply_envelope_meta(self, meta, emit, ent_id)
     def _stream_envelope_turn(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, ent_id: str, *, defer_tokens_if_speak: bool = False, on_stream_tok: Callable[[str], None] | None = None): return _chat._stream_envelope_turn(self, client, msgs, think, emit, ent_id, defer_tokens_if_speak=defer_tokens_if_speak, on_stream_tok=on_stream_tok)
     def _run_tool_and_reply(self, reg: Any, client: OllamaClient, call: tuple[str, dict[str, Any]], user_text: str, active_lang: str, emit: EmitFn, *, voice: bool = False): return _chat._run_tool_and_reply(self, reg, client, call, user_text, active_lang, emit, voice=voice)
-    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_mode: str = "local", approved_preview: bool = False) -> None:
-        return _chat.run_chat(self, message, think_mode, emit, lang=lang, speak=speak, route_fn=route_turn_intent, route_mode=route_mode, approved_preview=approved_preview)
+    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_mode: str = "local", approved_preview: bool = False, study_mode: str | None = None) -> None:
+        return _chat.run_chat(self, message, think_mode, emit, lang=lang, speak=speak, route_fn=route_turn_intent, route_mode=route_mode, approved_preview=approved_preview, study_mode=study_mode)
 
     # --- Voice pipeline ---
     def _speak_reply_sse(self, reply: str, active_ent: dict[str, Any], voice_cfg: Config, skip_tts: bool, active_lang: str, emit: EmitFn, *, use_prep: bool = False, expression: str | None = None, user_text: str = '', emit_token_before_audio: bool = False, defer_token_to_audio_start: bool = False, router_ms: float = 0.0, llm_ms: float = 0.0): return _voice._speak_reply_sse(self, reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=expression, user_text=user_text, emit_token_before_audio=emit_token_before_audio, defer_token_to_audio_start=defer_token_to_audio_start, router_ms=router_ms, llm_ms=llm_ms)
@@ -377,6 +380,7 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError: lim = 20
             self._json(200, bridge.get_audit(limit=lim)); return
         if path == "/api/permissions": self._json(200, bridge.get_permissions()); return
+        if path == "/api/tools/custom": self._json(200, bridge.get_custom_tools()); return
         if path == "/api/jobs":
             qs = parse_qs(urlparse(self.path).query)
             try: lim = int((qs.get("limit") or ["20"])[0])
@@ -512,6 +516,13 @@ class _Handler(BaseHTTPRequestHandler):
             if not msg: self._json(400, {"error": "Empty message."}); return
             rm = str(body.get("route_mode") or "local").strip().lower()
             approved = body.get("approved_preview") is True
+            raw_sm = body.get("study_mode")
+            if raw_sm is not None:
+                sm_clean = str(raw_sm).strip().lower()
+                if sm_clean not in _chat.STUDY_MODES:
+                    self._json(400, {"ok": False, "error": "Invalid study_mode. Use 'off', 'explore', 'quiz', or 'debug'."}); return
+            else:
+                sm_clean = None
             if rm not in {"local", "cloud"}: self._json(400, {"ok": False, "error": "Invalid route_mode. Use 'local' or 'cloud'."}); return
             if rm == "cloud" and not approved: self._json(400, {"ok": False, "error": "Cloud route requires explicit approved_preview: true."}); return
             if rm == "cloud" and not bridge.cloud_ready()[0]: self._json(400, {"ok": False, "error": bridge.cloud_ready()[1]}); return
@@ -519,7 +530,7 @@ class _Handler(BaseHTTPRequestHandler):
             def emit(event: str, data: dict[str, Any]) -> None:
                 try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
                 except OSError: pass
-            bridge.run_chat(msg, str(body.get("think_mode") or "auto"), emit, lang=_norm_req_lang(body.get("lang") or body.get("language"), default="auto"), speak=bool(body.get("speak", False)), route_mode=rm, approved_preview=approved); return
+            bridge.run_chat(msg, str(body.get("think_mode") or "auto"), emit, lang=_norm_req_lang(body.get("lang") or body.get("language"), default="auto"), speak=bool(body.get("speak", False)), route_mode=rm, approved_preview=approved, study_mode=sm_clean); return
         self._json(404, {"error": "Not found."})
     def do_DELETE(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
