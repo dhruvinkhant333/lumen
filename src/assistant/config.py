@@ -71,6 +71,7 @@ DEFAULT_LIFE_WORLDS: dict[str, dict[str, Any]] = {
 import re
 
 _KEEP_ALIVE_RE = re.compile(r"^(?:0|-1|\d+(?:ms|s|m|h))$", re.IGNORECASE)
+VALID_BARGE_IN_MODES = ("headphone", "speaker_experimental")
 
 
 def validate_keep_alive(raw: Any, default: str = "5m") -> str | int:
@@ -84,6 +85,37 @@ def validate_keep_alive(raw: Any, default: str = "5m") -> str | int:
         if val and _KEEP_ALIVE_RE.match(val):
             return val
     return default
+
+
+def normalize_barge_in_mode(raw: Any, default: str = "headphone") -> str:
+    """Validate voice barge-in mode ('headphone' or 'speaker_experimental')."""
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in VALID_BARGE_IN_MODES:
+            return val
+    return default
+
+
+def clamp_vad_threshold(raw: Any, default: float = 0.55) -> float:
+    """Clamp VAD probability threshold to [0.20, 0.95], falling back safely on bad input."""
+    import math
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    val = float(raw)
+    if not math.isfinite(val):
+        return default
+    return max(0.20, min(0.95, val))
+
+
+def clamp_vad_min_speech_ms(raw: Any, default: int = 180) -> int:
+    """Clamp minimum sustained speech hysteresis duration to [60, 1000] ms."""
+    import math
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    val = float(raw)
+    if not math.isfinite(val):
+        return default
+    return max(60, min(1000, int(round(val))))
 
 
 def _clone_worlds(src: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -166,6 +198,11 @@ class Config:
     voice_lead_silence_ms: int = 300
     voice_max_pause_ms: int = 110
     voice_thinking_fillers: bool = False
+    voice_barge_in_enabled: bool = False
+    voice_barge_in_mode: str = "headphone"
+    voice_speaker_aec_experimental: bool = False
+    voice_vad_threshold: float = 0.55
+    voice_vad_min_speech_ms: int = 180
     stt_hotwords: tuple[str, ...] = ()
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "en_US-lessac-medium.onnx"
@@ -350,6 +387,16 @@ class Config:
             object.__setattr__(self, "voice_max_pause_ms", int(voice["max_pause_ms"]))
         if isinstance(voice.get("thinking_fillers"), bool):
             object.__setattr__(self, "voice_thinking_fillers", voice["thinking_fillers"])
+        if isinstance(voice.get("barge_in_enabled"), bool):
+            object.__setattr__(self, "voice_barge_in_enabled", voice["barge_in_enabled"])
+        if "barge_in_mode" in voice:
+            object.__setattr__(self, "voice_barge_in_mode", normalize_barge_in_mode(voice.get("barge_in_mode")))
+        if isinstance(voice.get("speaker_aec_experimental"), bool):
+            object.__setattr__(self, "voice_speaker_aec_experimental", voice["speaker_aec_experimental"])
+        if "vad_threshold" in voice:
+            object.__setattr__(self, "voice_vad_threshold", clamp_vad_threshold(voice.get("vad_threshold")))
+        if "vad_min_speech_ms" in voice:
+            object.__setattr__(self, "voice_vad_min_speech_ms", clamp_vad_min_speech_ms(voice.get("vad_min_speech_ms")))
         if isinstance(voice.get("hotwords"), list):
             cleaned_hw = tuple(
                 dict.fromkeys(str(w).strip() for w in voice["hotwords"] if isinstance(w, str) and str(w).strip())
@@ -414,6 +461,9 @@ class Config:
         from assistant.models.complexity_router import clamp_complexity_threshold
         json_kb_roots = self._apply_json_settings()
         object.__setattr__(self, "ollama_keep_alive", validate_keep_alive(self.ollama_keep_alive, "5m"))
+        object.__setattr__(self, "voice_barge_in_mode", normalize_barge_in_mode(self.voice_barge_in_mode))
+        object.__setattr__(self, "voice_vad_threshold", clamp_vad_threshold(self.voice_vad_threshold))
+        object.__setattr__(self, "voice_vad_min_speech_ms", clamp_vad_min_speech_ms(self.voice_vad_min_speech_ms))
         object.__setattr__(self, "hardware_profile_override", normalize_profile_override(self.hardware_profile_override))
         object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(self.hardware_vram_reserve_mib))
         object.__setattr__(self, "routing_complexity_threshold", clamp_complexity_threshold(self.routing_complexity_threshold))

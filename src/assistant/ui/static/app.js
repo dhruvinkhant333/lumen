@@ -80,6 +80,9 @@ try {
   if (st === "auto" || st === "on" || st === "off") thinkMode = st;
 } catch (_e) {}
 let isListening = false;
+let voiceBargeInEnabled = false;
+let voiceBargeInMode = "headphone";
+let voiceSpeakerAecExperimental = false;
 let currentState = "IDLE";
 let inFlightCount = 0;
 let activeConfirmId = null;
@@ -156,6 +159,36 @@ function isTurnActive() {
 function syncStopButton() {
   if (!btnStopTurn) return;
   btnStopTurn.classList.toggle("hidden", !isTurnActive());
+}
+
+function buildMicConstraints() {
+  if (voiceSpeakerAecExperimental && voiceBargeInMode === "speaker_experimental") {
+    return {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    };
+  }
+  return { audio: true };
+}
+
+async function requestBrowserMicStream() {
+  if (!navigator?.mediaDevices?.getUserMedia) return null;
+  return navigator.mediaDevices.getUserMedia(buildMicConstraints());
+}
+
+function handleBargeInEvent(data) {
+  clearBeatTimers();
+  if (activeRevealCancel) activeRevealCancel();
+  AriaPresence.setVisemes([]);
+  AriaPresence.setAudioLevel(0);
+  setUIState("LISTENING");
+  if (voiceStatus) {
+    const mode = data?.mode === "speaker_experimental" ? "AEC" : "VAD";
+    voiceStatus.textContent = `interrupted (${mode})`;
+  }
 }
 
 async function stopActiveTurn() {
@@ -1044,6 +1077,11 @@ async function pollStatus() {
     remBadge.textContent = String(rc);
     remBadge.classList.toggle("hidden", rc <= 0);
     if (voiceStatus) voiceStatus.textContent = s.voice?.ready ? "" : "no mic";
+    if (s.voice) {
+      voiceBargeInEnabled = Boolean(s.voice.barge_in_enabled);
+      voiceBargeInMode = s.voice.barge_in_mode === "speaker_experimental" ? "speaker_experimental" : "headphone";
+      voiceSpeakerAecExperimental = Boolean(s.voice.speaker_aec_experimental);
+    }
     if (voiceEngine) voiceEngine.textContent = s.voice?.provider || "piper";
     if (stageInfo) stageInfo.textContent = s.voice?.rate || `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
     if (s.life) applyLifeSnapshot(s.life);
@@ -1171,7 +1209,8 @@ async function sendChat(message, opts = {}) {
           assistant.wrap.className = "bubble error";
           assistant.body.textContent = data.message || "Could not play audio.";
         }
-      } else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
+      } else if (ev === "barge_in") handleBargeInEvent(data);
+      else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "thinking") {
         if (data.notice) assistant.body.textContent = data.notice;
         else if (!fullText) assistant.body.textContent = "Thinking...";
@@ -1422,6 +1461,7 @@ async function stopVoiceStream() {
       }
       else if (ev === "audio_end") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
       else if (ev === "audio_error") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "barge_in") handleBargeInEvent(data);
       else if (ev === "tool" && assistant) {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`

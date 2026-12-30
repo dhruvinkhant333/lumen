@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import Any
 import wave
 
 from assistant.actions.platform_adapters import (
@@ -36,13 +37,20 @@ _ACTIVE_STOP_EVENT: threading.Event | None = None
 def set_playback_stop_event(ev: threading.Event | None) -> None:
     """Register the active stop_speaking_event checked by play_pcm_stream / play_wav."""
     global _ACTIVE_STOP_EVENT
-    _ACTIVE_STOP_EVENT = ev
+    with _ACTIVE_PLAY_LOCK:
+        _ACTIVE_STOP_EVENT = ev
 
 
 def register_playback_proc(proc: subprocess.Popen[bytes]) -> None:
     """Track an active playback/decode subprocess so barge-in can kill it immediately."""
+    should_stop = False
     with _ACTIVE_PLAY_LOCK:
-        _ACTIVE_PLAY_PROCS.add(proc)
+        if _ACTIVE_STOP_EVENT is not None and _ACTIVE_STOP_EVENT.is_set():
+            should_stop = True
+        else:
+            _ACTIVE_PLAY_PROCS.add(proc)
+    if should_stop:
+        _stop_playback_proc(proc)
 
 
 def unregister_playback_proc(proc: subprocess.Popen[bytes]) -> None:
@@ -84,6 +92,40 @@ def stop_active_playback() -> int:
     with _ACTIVE_PLAY_LOCK:
         procs = list(_ACTIVE_PLAY_PROCS)
         _ACTIVE_PLAY_PROCS.clear()
+    for proc in procs:
+        _stop_playback_proc(proc)
+    return len(procs)
+
+
+def cancel_playback(
+    stop_event: threading.Event | None = None,
+    *,
+    drain_queues: Iterable[Any] | None = None,
+    streamer: Any = None,
+) -> int:
+    """Atomic, thread-safe, idempotent TTS cancellation barrier."""
+    with _ACTIVE_PLAY_LOCK:
+        if stop_event is not None:
+            stop_event.set()
+        if _ACTIVE_STOP_EVENT is not None:
+            _ACTIVE_STOP_EVENT.set()
+        procs = list(_ACTIVE_PLAY_PROCS)
+        _ACTIVE_PLAY_PROCS.clear()
+    if streamer is not None and hasattr(streamer, "cancel"):
+        try:
+            streamer.cancel()
+        except Exception:
+            pass
+    for q in drain_queues or ():
+        while True:
+            try:
+                q.get_nowait()
+            except Exception:
+                break
+        try:
+            q.put_nowait(None)
+        except Exception:
+            pass
     for proc in procs:
         _stop_playback_proc(proc)
     return len(procs)

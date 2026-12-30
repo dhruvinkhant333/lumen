@@ -107,6 +107,8 @@ class _LiveSpeaker:
         self.first_audio_ms: float | None = None
         self.used_provider = (self.voice_cfg.voice_provider or "piper").strip().lower()
         self._buf, self.started, self._enqueued = "", False, False
+        self._cancel_event = threading.Event()
+        self._cancel_lock = threading.Lock()
         self._sent_q: queue.Queue[str | None] = queue.Queue()
         self._prod = threading.Thread(target=self._run_consumer, name="tts-consumer", daemon=True)
         self._prod.start()
@@ -124,16 +126,18 @@ class _LiveSpeaker:
                     pass
 
     def _cancelled(self) -> bool:
-        return self.bridge.is_playback_cancelled(self.gen)
+        return self._cancel_event.is_set() or self.bridge.is_playback_cancelled(self.gen)
 
     def cancel(self) -> None:
-        """Drain pending queued sentences immediately so playback halts."""
-        while True:
-            try:
-                self._sent_q.get_nowait()
-            except queue.Empty:
-                break
-        self._sent_q.put(None)
+        """Idempotently cancel playback and drain pending queued sentences."""
+        with self._cancel_lock:
+            self._cancel_event.set()
+            while True:
+                try:
+                    self._sent_q.get_nowait()
+                except queue.Empty:
+                    break
+            self._sent_q.put(None)
 
     def _play_piper_fallback(self, sent: str) -> None:
         from assistant.voice.audio import play_pcm_stream, set_playback_stop_event
@@ -269,6 +273,64 @@ class _LiveSpeaker:
             first_ms = int(self.first_audio_ms) if self.first_audio_ms is not None else total_ms
             print(f"[TTS] lang={self.lang} provider={self.used_provider} first_audio={first_ms}ms total={total_ms}ms", flush=True)
 
+def start_barge_in_guard(
+    bridge: Any,
+    emit: EmitFn,
+    *,
+    emit_lock: threading.Lock | None = None,
+    vad: Any = None,
+    frame_iter: Any = None,
+    on_barge_in: Callable[[Any], None] | None = None,
+) -> Any | None:
+    """Start CPU-only VAD barge-in monitor when enabled and permitted by feature flags."""
+    from assistant.voice.vad import (
+        BargeInHysteresis,
+        BargeInMonitor,
+        DEFAULT_VAD_MODEL_REL,
+        SileroOnnxVad,
+        evaluate_barge_in_gate,
+    )
+    gate = evaluate_barge_in_gate(bridge.cfg)
+    if not gate["enabled"]:
+        if gate["warning"]:
+            print(f"[VAD] {gate['warning']}", file=sys.stderr, flush=True)
+        return None
+    eff_vad = vad
+    if eff_vad is None:
+        model_path = Path(getattr(bridge.cfg, "workspace_root", Path("."))) / DEFAULT_VAD_MODEL_REL
+        eff_vad = SileroOnnxVad(model_path)
+    hyst = BargeInHysteresis(
+        threshold=gate["threshold"],
+        min_speech_ms=gate["min_speech_ms"],
+    )
+    lock = emit_lock or threading.Lock()
+    fired = threading.Event()
+
+    def _safe_emit(ev: str, payload: dict[str, Any]) -> None:
+        with lock:
+            emit(ev, payload)
+
+    def _handle_barge_in(decision: Any) -> None:
+        if fired.is_set():
+            return
+        fired.set()
+        res = bridge.interrupt_speaking() if hasattr(bridge, "interrupt_speaking") else {}
+        _safe_emit("mouth", {"level": 0.0})
+        _safe_emit("state", {"state": "LISTENING"})
+        _safe_emit("barge_in", {
+            "reason": "vad_speech",
+            "mode": gate["mode"],
+            "probability": round(float(getattr(decision, "probability", 0.0)), 3),
+            "speech_ms": round(float(getattr(decision, "speech_ms", 0.0)), 1),
+            "interrupted": int(res.get("interrupted", 0)) if isinstance(res, dict) else 0,
+        })
+        if on_barge_in is not None:
+            on_barge_in(decision)
+
+    mon = BargeInMonitor(eff_vad, hyst, _handle_barge_in, frame_iter=frame_iter)
+    return mon if mon.start() else None
+
+
 def _speak_reply_sse(
     self,
     reply: str,
@@ -291,6 +353,7 @@ def _speak_reply_sse(
     audio_sent = False
     token_sent = False
     emit_lock = threading.Lock()
+    barge_mon: Any = None
     def _emit_mouth(level: float) -> None:
         with emit_lock:
             emit("mouth", {"level": round(max(0.0, min(1.0, float(level))), 3)})
@@ -328,6 +391,7 @@ def _speak_reply_sse(
             dur = max(0, len(reply) * 35)
             _emit_audio_start({"duration_ms": dur, "cues": build_proportional_cues(reply, dur)})
             return
+        barge_mon = start_barge_in_guard(self, emit, emit_lock=emit_lock)
         prov = resolve_tts_provider(voice_cfg, active_lang)
         if prov == "kokoro":
             if self.cancel_event.is_set():
@@ -407,6 +471,8 @@ def _speak_reply_sse(
     except Exception as exc:
         emit("audio_error", {"message": str(exc)})
     finally:
+        if barge_mon is not None:
+            barge_mon.stop()
         if (defer_token_to_audio_start or emit_token_before_audio) and reply and (not audio_sent) and (not token_sent):
             token_sent = True
             emit("token", {"text": reply})
@@ -937,7 +1003,10 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
         if reply and not (hasattr(self, "cancel_event") and self.cancel_event.is_set()):
             memory.add_chat_message(sid, "user", cleaned, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
             self._maybe_emit_hint(memory, cleaned, emit)
+            barge_mon_v: Any = None
             try:
+                if not skip_tts:
+                    barge_mon_v = start_barge_in_guard(self, emit, emit_lock=emit_lock)
                 if skip_tts:
                     from assistant.voice.tts import build_proportional_cues
                     dur = max(0, len(reply) * 35)
@@ -1038,6 +1107,8 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                     _wait_filler()
                     self._speak_sentences(reply, use_prep, lang=active_lang, voice_cfg=voice_cfg, on_audio_start=on_audio, on_mouth=_emit_mouth)
             finally:
+                if barge_mon_v is not None:
+                    barge_mon_v.stop()
                 _wait_filler()
                 _emit_mouth(0.0)
                 if audio_sent:
