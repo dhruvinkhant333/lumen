@@ -31,19 +31,25 @@ _PREFIX_KEY_RE = re.compile(
 )
 _BEARER_RE = re.compile(r"(?i)\b(Bearer)([ \t]+)([A-Za-z0-9._~+/=-]{8,})")
 _KV_SECRET_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:api_key|secret|password|token))"
+    r"(?i)(?<![A-Za-z0-9_])((?:[A-Za-z0-9_]*_)?(?:api_key|secret|password|token|passwd|pwd|access_key|private_key|database_url|redis_url|webhook_url|credential|client_secret|auth_key))"
     r"([ \t]*[:=](?!=)[ \t]*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;)\]}]+)"
 )
+_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])")
+_HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:home|Users)/[A-Za-z0-9._-]+(?:/[^\s'\"`,;)\]}]+)*")
 
 
 def redact_secrets(text: str) -> tuple[str, int]:
-    """Replace detected secrets with [REDACTED] and return (cleaned_text, count)."""
+    """Replace detected secrets, emails, .env values, and home paths with [REDACTED]."""
     if not text:
         return text, 0
     cleaned, total = _PRIVATE_KEY_RE.subn("[REDACTED]", text)
     cleaned, n = _PREFIX_KEY_RE.subn("[REDACTED]", cleaned)
     total += n
     cleaned, n = _BEARER_RE.subn(r"\1\2[REDACTED]", cleaned)
+    total += n
+    cleaned, n = _EMAIL_RE.subn("[REDACTED]", cleaned)
+    total += n
+    cleaned, n = _HOME_PATH_RE.subn("[REDACTED]", cleaned)
     total += n
 
     def _kv_repl(m: re.Match[str]) -> str:

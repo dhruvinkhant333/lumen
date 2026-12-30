@@ -75,6 +75,31 @@
       </div>
     </div>
 
+    <!-- Centered Hybrid Preview-Before-Send & Handoff Pack Modal (Milestone 18) -->
+    <div id="hybrid-preview-backdrop" class="modal-backdrop hidden" role="presentation">
+      <div id="hybrid-preview-modal" class="apps-modal glass-panel liquid-glass hybrid-modal" role="dialog" aria-modal="true" aria-labelledby="hybrid-preview-title">
+        <div class="modal-head">
+          <div>
+            <div id="hybrid-preview-title" class="drawer-title">Preview Before Send</div>
+            <div id="hybrid-preview-dest" class="life-subtitle mono">Destination: —</div>
+          </div>
+          <button type="button" id="hybrid-preview-close" class="icon-btn" title="Close (Esc)" aria-label="Close">×</button>
+        </div>
+        <div id="hybrid-preview-note" class="hybrid-note hidden" role="status"></div>
+        <div class="hybrid-meta-row mono">
+          <span id="hybrid-preview-redactions" class="tag-chip">Redacted: 0</span>
+          <span id="hybrid-preview-tokens" class="tag-chip">~0 tok</span>
+          <span id="hybrid-preview-bytes" class="tag-chip">0 B</span>
+        </div>
+        <pre id="hybrid-preview-payload" class="approval-preview hybrid-payload mono"></pre>
+        <div class="hybrid-actions">
+          <button type="button" id="hybrid-preview-cancel" class="hud-btn">Cancel</button>
+          <button type="button" id="hybrid-preview-copy" class="hud-btn accent-btn hidden">Copy Pack</button>
+          <button type="button" id="hybrid-preview-approve" class="send-btn">Approve &amp; Send</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Centered Liquid Glass Companions Modal -->
     <div id="entities-modal-backdrop" class="modal-backdrop hidden" role="presentation">
       <div id="entities-modal" class="apps-modal glass-panel liquid-glass" role="dialog" aria-modal="true" aria-labelledby="entities-modal-title">
@@ -413,8 +438,9 @@
       </div>
     </div>
 
-    <!-- Zone C (Right): Translucent Glass Chat Dock (~330-350px) -->
+    <!-- Zone C (Right): Translucent Resizable Glass Chat Dock -->
     <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
+      <div id="chat-resize-handle" class="chat-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize chat panel" title="Drag to resize chat"></div>
       <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
         <div class="welcome-card">
           <p class="welcome-title">Ready when you are.</p>
@@ -438,8 +464,21 @@
         <pre id="confirm-preview" class="approval-preview mono"></pre>
       </div>
 
-      <!-- Reserved compact slot for future M17 Barge-In Stop & M18 Hybrid Local/Cloud/Vision controls -->
+      <!-- Minimal M17 Barge-In Stop & M18B Screen / Mode Popover / Expand controls -->
       <div id="chat-action-bar" class="chat-action-bar" aria-label="Chat controls">
+        <button type="button" id="btn-screen-vision" class="action-chip-btn" title="Look at screen after 2.5s (Shift+Click: instant, zero disk save)" aria-label="Look at screen">Screen</button>
+        <div id="chat-tools-wrap" class="chat-tools-wrap">
+          <button type="button" id="btn-chat-tools" class="action-chip-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-tools-popover" title="Choose route mode or build context pack">Mode: Local ▾</button>
+          <div id="chat-tools-popover" class="chat-tools-popover hidden" role="menu" aria-label="Chat route and tools">
+            <button type="button" class="popover-item route-btn active" role="menuitemradio" data-route-mode="local" aria-checked="true" aria-pressed="true">Local</button>
+            <button type="button" class="popover-item route-btn" role="menuitemradio" data-route-mode="cloud" aria-checked="false" aria-pressed="false">Cloud</button>
+            <button type="button" class="popover-item route-btn" role="menuitemradio" data-route-mode="handoff" aria-checked="false" aria-pressed="false">Handoff</button>
+            <div class="popover-sep" role="separator"></div>
+            <button type="button" id="btn-handoff-pack" class="popover-item" role="menuitem" title="Build Antigravity context pack (data/context_pack.md)">Context Pack</button>
+          </div>
+        </div>
+        <span id="vision-status" class="vision-status mono hidden" role="status"></span>
+        <button type="button" id="btn-chat-expand" class="action-chip-btn chat-expand-btn" title="Expand chat panel" aria-label="Expand or restore chat width" aria-pressed="false">⤢</button>
         <button type="button" id="btn-stop-turn" class="stop-turn-btn hidden" title="Stop active response (Esc)" aria-label="Stop response">Stop · Esc</button>
       </div>
 
@@ -463,6 +502,7 @@
   </div>
 
   <script type="module" src="/static/utility_panels.js"></script>
+  <script type="module" src="/static/hybrid_vision.js"></script>
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>

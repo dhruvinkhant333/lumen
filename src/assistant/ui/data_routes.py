@@ -1027,3 +1027,186 @@ def submit_job(self, kind: str) -> tuple[int, dict[str, Any]]:
         job = self.task_center.submit_session_reflect(self.reflect_current_session)
         return 202, {"ok": True, "id": job["id"], "job": job}
     return 400, {"ok": False, "error": f"Unsupported job kind: {kind!r}. Use 'kb_reindex' or 'session_reflect'."}
+
+
+# --- Milestone 18: On-demand local screen vision, hybrid preview, handoff pack ---
+
+def _recent_turns_ro(self, limit: int = 4) -> list[dict[str, str]]:
+    if not self.cfg.memory_db_path.is_file():
+        return []
+    try:
+        mem = MemoryStore(self.cfg.memory_db_path)
+        try:
+            rows = mem.recent_chat_messages(session_id=self._current_session_id(), limit=limit)
+            return [{"role": str(r.get("role") or "user"), "content": str(r.get("content") or "")} for r in rows]
+        finally:
+            mem.close()
+    except Exception:
+        return []
+
+
+def _git_summary_ro(root: Path, cap: int = 2000) -> str:
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return "(git not available)"
+    parts: list[str] = []
+    for label, args in (("status", [git_bin, "status", "--short"]), ("diff --stat", [git_bin, "diff", "--stat"])):
+        try:
+            proc = subprocess.run(args, cwd=str(root), shell=False, capture_output=True, text=True, timeout=5, check=False)
+            out = (proc.stdout or "").strip() if proc.returncode == 0 else f"({label} unavailable)"
+        except (OSError, subprocess.TimeoutExpired):
+            out = f"({label} timed out)"
+        if len(out) > cap:
+            out = out[:cap] + "\n... (truncated)"
+        parts.append(f"### git {label}\n\n```text\n{out or '(clean)'}\n```")
+    return "\n\n".join(parts)
+
+
+def _atomic_write_text(target: Path, text: str) -> int:
+    import tempfile
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = text.encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".pack_", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return len(raw)
+
+
+def cloud_ready(self) -> tuple[bool, str]:
+    """Return (is_configured_and_valid, host_or_reason) without making network calls."""
+    from assistant.models.router import validate_cloud_url
+    if not (self.cfg.cloud_url and self.cfg.cloud_api_key and self.cfg.cloud_model):
+        return False, "Cloud provider is not configured (set COMPANION_CLOUD_URL, COMPANION_CLOUD_API_KEY, COMPANION_CLOUD_MODEL)."
+    try:
+        return True, validate_cloud_url(self.cfg.cloud_url)
+    except ValueError as exc:
+        return False, str(exc)
+
+
+def vision_ask(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """On-demand local screen capture + Ollama vision reply (zero disk persistence)."""
+    from assistant.actions.vision import ask_screen_vision, _clamp_delay_ms
+    from assistant.permissions.registry import PermissionRegistry
+    prompt = str(body.get("prompt") or "").strip()
+    delay_ms = _clamp_delay_ms(body.get("delay_ms", 0))
+    client = self._client_override or OllamaClient(
+        self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict,
+        self.cfg.timeout_s, temperature=self.cfg.temperature,
+    )
+    self.set_state("EXECUTING")
+    try:
+        res = ask_screen_vision(prompt, client, delay_ms=delay_ms)
+    finally:
+        self.set_state("IDLE")
+    reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
+    reg.log_audit(
+        "screen_vision", "read_only",
+        {"prompt_chars": len(prompt), "delay_ms": delay_ms, "downscaled": bool(res.get("downscaled", False))},
+        "allowed_user", "ok" if res.get("ok") else "error",
+        str(res.get("model") or res.get("error") or ""),
+    )
+    if res.get("ok"):
+        return 200, res
+    code = str(res.get("code") or "")
+    status = 503 if code in {"spectacle_missing", "ollama_error"} else 502
+    return status, res
+
+
+def hybrid_preview(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Build redacted outbound preview payload before any cloud or handoff action."""
+    from assistant.models.router import redact_secrets
+    msg = str(body.get("message") or "").strip()
+    mode = str(body.get("mode") or "cloud").strip().lower()
+    if mode not in {"cloud", "handoff"}:
+        return 400, {"ok": False, "error": "mode must be 'cloud' or 'handoff'."}
+    if not msg:
+        return 400, {"ok": False, "error": "Message is required."}
+    turns = _recent_turns_ro(self, limit=4)
+    lines: list[str] = []
+    if turns:
+        lines.append("[Recent Context]")
+        for t in turns:
+            lines.append(f"{t['role']}: {t['content']}")
+        lines.append("")
+    lines.append("[User Message]")
+    lines.append(msg)
+    raw_payload = "\n".join(lines)
+    redacted, count = redact_secrets(raw_payload)
+    if self.cfg.cloud_api_key and self.cfg.cloud_api_key in redacted:
+        redacted = redacted.replace(self.cfg.cloud_api_key, "[REDACTED]")
+        count += 1
+    payload_bytes = len(redacted.encode("utf-8"))
+    approx_tokens = max(1, (len(redacted) + 3) // 4) if redacted else 0
+    is_ready, host_or_msg = cloud_ready(self)
+    destination = "data/context_pack.md" if mode == "handoff" else (host_or_msg if is_ready else "unconfigured")
+    return 200, {
+        "ok": True,
+        "mode": mode,
+        "destination": destination,
+        "cloud_configured": bool(is_ready),
+        "cloud_note": "" if (mode == "handoff" or is_ready) else host_or_msg,
+        "model": self.cfg.cloud_model if (mode == "cloud" and is_ready) else "",
+        "redacted_payload": redacted,
+        "redaction_count": count,
+        "approx_tokens": approx_tokens,
+        "bytes": payload_bytes,
+    }
+
+
+def build_handoff_pack(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Atomically write a redacted Markdown Antigravity context pack to data/context_pack.md."""
+    from datetime import datetime, timezone
+    from assistant.models.router import redact_secrets
+    from assistant.permissions.registry import PermissionRegistry
+    query = str(body.get("query") or body.get("task") or "").strip() or "General handoff"
+    reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
+    try:
+        target = reg.safe_path(self.cfg.context_pack)
+    except PermissionError as exc:
+        return 403, {"ok": False, "error": str(exc)}
+    kb_res = kb_search(self, query, limit=6)
+    kb_hits = kb_res.get("hits") or []
+    kb_lines = [
+        f"- `{h.get('path', '')}:{h.get('line_start', 1)}-{h.get('line_end', 1)}`"
+        + (f" ({h.get('symbol')})" if h.get("symbol") else "")
+        + f"\n  > {str(h.get('snippet') or '').replace(chr(10), ' ')[:240]}"
+        for h in kb_hits
+    ]
+    kb_section = "\n".join(kb_lines) if kb_lines else "- (no matching knowledge.db entries)"
+    turns = _recent_turns_ro(self, limit=4)
+    turn_lines = [f"- **{t['role']}:** {t['content']}" for t in turns]
+    turns_section = "\n".join(turn_lines) if turn_lines else "- (no recent conversation turns)"
+    git_section = _git_summary_ro(self.cfg.workspace_root)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw_doc = (
+        f"# Antigravity Context Pack\n\n"
+        f"- **Generated (UTC):** {ts}\n"
+        f"- **Query:** {query}\n\n"
+        f"## Relevant Knowledge Hits\n\n{kb_section}\n\n"
+        f"## Git Snapshot\n\n{git_section}\n\n"
+        f"## Recent Conversation (Last 4)\n\n{turns_section}\n"
+    )
+    cleaned, redactions = redact_secrets(raw_doc)
+    if self.cfg.cloud_api_key and self.cfg.cloud_api_key in cleaned:
+        cleaned = cleaned.replace(self.cfg.cloud_api_key, "[REDACTED]")
+        redactions += 1
+    try:
+        n_bytes = _atomic_write_text(target, cleaned)
+    except OSError as exc:
+        reg.log_audit("build_handoff_pack", "confirm_write", {"query_chars": len(query)}, "allowed_user", "error", str(exc))
+        return 500, {"ok": False, "error": f"Could not write context pack: {exc}"}
+    reg.log_audit("build_handoff_pack", "confirm_write", {"bytes": n_bytes, "redactions": redactions}, "allowed_user", "ok", "data/context_pack.md")
+    return 200, {
+        "ok": True,
+        "path": "data/context_pack.md",
+        "bytes": n_bytes,
+        "redaction_count": redactions,
+        "preview": cleaned[:400],
+        "content": cleaned,
+    }

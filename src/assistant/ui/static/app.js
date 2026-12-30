@@ -1,6 +1,7 @@
 import { AriaPresence } from "/static/presence.js";
 import { createSettingsController } from "/static/settings.js";
 import { createUtilityPanels } from "/static/utility_panels.js";
+import { createHybridVision } from "/static/hybrid_vision.js";
 
 const TOKEN = document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const STATE_LABELS = {
@@ -972,7 +973,7 @@ async function pollStatus() {
   } catch (_e) {}
 }
 
-async function sendChat(message) {
+async function sendChat(message, opts = {}) {
   if (!message || inFlightCount > 0) return;
   closeActiveEditBox();
   clearBeatTimers();
@@ -990,6 +991,11 @@ async function sendChat(message) {
   let turnVibe = "";
   let streamedText = "";
   const lang = "en";
+  const reqBody = { message, think_mode: thinkMode, lang, language: lang };
+  if (opts.routeMode === "cloud" && opts.approvedPreview === true) {
+    reqBody.route_mode = "cloud";
+    reqBody.approved_preview = true;
+  }
   const ctrl = new AbortController();
   activeStreamCtrl = ctrl;
   syncStopButton();
@@ -997,7 +1003,7 @@ async function sendChat(message) {
     const res = await fetch("/api/chat", {
       method: "POST", headers: headers(),
       signal: ctrl.signal,
-      body: JSON.stringify({ message, think_mode: thinkMode, lang, language: lang }),
+      body: JSON.stringify(reqBody),
     });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -1421,12 +1427,77 @@ document.addEventListener("keydown", (ev) => {
       closeDrawer();
       return;
     }
+    if (hybridVision.handleEscape()) {
+      ev.preventDefault();
+      return;
+    }
     if (isTurnActive()) {
       ev.preventDefault();
       stopActiveTurn();
     }
   }
 });
+const hybridVision = createHybridVision({ input, headers, addBubble, renderFormattedText, sendChat, setUIState });
+hybridVision.bind();
+
+// Milestone 18B: Resizable chat dock (--chat-width persisted in localStorage) + expand toggle.
+(function bindChatResize() {
+  const panel = document.getElementById("chat-panel");
+  const handle = document.getElementById("chat-resize-handle");
+  const expandBtn = document.getElementById("btn-chat-expand");
+  if (!panel) return;
+  const KEY = "companion.chatWidth";
+  const MIN_W = 300;
+  const maxWidth = () => Math.min(760, Math.round(window.innerWidth * 0.62));
+  const clampW = (px) => Math.max(MIN_W, Math.min(maxWidth(), Math.round(px)));
+  let curW = 352;
+  let compactW = 352;
+  let expanded = false;
+  const syncBtn = () => {
+    if (!expandBtn) return;
+    expandBtn.textContent = expanded ? "⤡" : "⤢";
+    expandBtn.title = expanded ? "Restore chat width" : "Expand chat panel";
+    expandBtn.setAttribute("aria-pressed", String(expanded));
+  };
+  const applyW = (px, save = false) => {
+    curW = clampW(px);
+    const val = `${curW}px`;
+    document.documentElement.style.setProperty("--chat-width", val);
+    document.documentElement.style.setProperty("--chat-w", val);
+    expanded = curW >= Math.min(640, maxWidth() - 12);
+    syncBtn();
+    if (save) { try { localStorage.setItem(KEY, String(curW)); } catch (_e) {} }
+  };
+  try {
+    const saved = Number(localStorage.getItem(KEY));
+    if (Number.isFinite(saved) && saved >= MIN_W) { compactW = saved; applyW(saved, false); }
+  } catch (_e) {}
+  window.addEventListener("resize", () => { if (document.documentElement.style.getPropertyValue("--chat-width")) applyW(curW, false); });
+  handle?.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    handle.setPointerCapture(ev.pointerId);
+    panel.classList.add("resizing");
+    const onMove = (e) => applyW(window.innerWidth - 16 - e.clientX, false);
+    const onUp = (e) => {
+      panel.classList.remove("resizing");
+      handle.releasePointerCapture?.(e.pointerId);
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      if (!expanded) compactW = curW;
+      applyW(curW, true);
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  });
+  expandBtn?.addEventListener("click", () => {
+    if (!expanded) { compactW = curW; applyW(maxWidth(), true); }
+    else applyW(Math.min(compactW, 420) || 352, true);
+  });
+})();
+
 settingsCtrl.bind();
 document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x.dataset.think === thinkMode));
 document.querySelectorAll("[data-think]").forEach((b) => b.addEventListener("click", () => {
@@ -1525,7 +1596,10 @@ form.addEventListener("submit", (e) => {
   if (!msg) return;
   input.value = "";
   input.style.height = "auto";
-  sendChat(msg);
+  const mode = hybridVision.getRouteMode();
+  if (mode === "cloud") hybridVision.openCloudPreview(msg);
+  else if (mode === "handoff") hybridVision.buildHandoffPack(msg);
+  else sendChat(msg);
 });
 let typingTimer = null;
 const _signalTyping = (on) => {
