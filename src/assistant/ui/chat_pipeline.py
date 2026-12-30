@@ -35,6 +35,7 @@ from assistant.ui.expression_policy import (
     _strip_expr_stream,
     infer_expression,
     parse_turn_directives,
+    strip_unregistered_bracket_tags,
 )
 from assistant.ui.intent_router import detect_typed_voice_mode, is_speech_negated, route_turn_intent
 from assistant.ui.voice_pipeline import _cfg_with, _entity_voice_cfg, resolve_tts_provider
@@ -535,7 +536,7 @@ def _stream_buffered_impl(
             from assistant.ui.envelope import _EXPR_FIND_RE
             pos = 0
             for m in _EXPR_FIND_RE.finditer(raw):
-                seg = _strip_expr_stream(raw[pos:m.start()])
+                seg = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:m.start()]))
                 if seg:
                     _send_tok(seg)
                 tok = (m.group(1) or m.group(2) or "").strip().lower()
@@ -543,7 +544,7 @@ def _stream_buffered_impl(
                     on_inline_expr(_resolve_expr(tok))
                 tag_gap = bool(emitted_acc)
                 pos = m.end()
-            tail = _strip_expr_stream(raw[pos:])
+            tail = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:]))
             if tail:
                 _send_tok(tail)
             return

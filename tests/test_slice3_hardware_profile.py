@@ -319,8 +319,8 @@ class Slice3HealthAndDoctorIntegrationTests(unittest.TestCase):
                 finally:
                     srv2.server_close()
 
-        # server.py untouched at 574 lines
-        self.assertEqual(len((REPO_ROOT / "src" / "assistant" / "ui" / "server.py").read_text(encoding="utf-8").splitlines()), 574)
+        # server.py remains well under the 600-line cap (shrunk in Slice 4.5A)
+        self.assertLessEqual(len((REPO_ROOT / "src" / "assistant" / "ui" / "server.py").read_text(encoding="utf-8").splitlines()), 600)
 
 
 if __name__ == "__main__":

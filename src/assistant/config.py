@@ -166,6 +166,7 @@ class Config:
     voice_lead_silence_ms: int = 300
     voice_max_pause_ms: int = 110
     voice_thinking_fillers: bool = False
+    stt_hotwords: tuple[str, ...] = ()
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "en_US-lessac-medium.onnx"
     ui_theme: str = "midnight"
@@ -345,6 +346,11 @@ class Config:
             object.__setattr__(self, "voice_max_pause_ms", int(voice["max_pause_ms"]))
         if isinstance(voice.get("thinking_fillers"), bool):
             object.__setattr__(self, "voice_thinking_fillers", voice["thinking_fillers"])
+        if isinstance(voice.get("hotwords"), list):
+            cleaned_hw = tuple(
+                dict.fromkeys(str(w).strip() for w in voice["hotwords"] if isinstance(w, str) and str(w).strip())
+            )
+            object.__setattr__(self, "stt_hotwords", cleaned_hw)
         if isinstance(stt.get("model"), str) and stt["model"].strip():
             object.__setattr__(self, "whisper_model", stt["model"].strip())
         if isinstance(stt.get("beam_size"), int) and not isinstance(stt.get("beam_size"), bool):
