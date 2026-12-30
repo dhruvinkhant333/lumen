@@ -441,17 +441,9 @@
       </div>
     </div>
 
-    <!-- Zone C (Right): Translucent Resizable Glass Chat Dock -->
-    <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
-      <div id="chat-resize-handle" class="chat-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize chat panel" title="Drag to resize chat"></div>
-      <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
-        <div class="welcome-card">
-          <p class="welcome-title">Ready when you are.</p>
-          <p class="welcome-sub">Local-first chat, grounded project search, living memory, and voice — all on your machine.</p>
-        </div>
-      </div>
-
-      <div id="confirm-modal" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
+    <!-- Top-level Approval Overlay (z-index: 60, above Hub 30, Modals 40, and Clean View) -->
+    <div id="approval-overlay" class="approval-overlay hidden" role="presentation">
+      <div id="confirm-modal" class="approval-card hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
         <div class="approval-head">
           <div>
             <div id="confirm-title" class="approval-title">Approval needed</div>
@@ -465,6 +457,17 @@
           </div>
         </div>
         <pre id="confirm-preview" class="approval-preview mono"></pre>
+      </div>
+    </div>
+
+    <!-- Zone C (Right): Translucent Resizable Glass Chat Dock -->
+    <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
+      <div id="chat-resize-handle" class="chat-resize-handle" role="separator" aria-orientation="vertical" aria-label="Resize chat panel" title="Drag to resize chat"></div>
+      <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
+        <div class="welcome-card">
+          <p class="welcome-title">Ready when you are.</p>
+          <p class="welcome-sub">Local-first chat, grounded project search, living memory, and voice — all on your machine.</p>
+        </div>
       </div>
 
       <!-- Minimal M17 Barge-In Stop & M18B Screen / Mode Popover / Expand controls -->

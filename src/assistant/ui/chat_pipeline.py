@@ -167,6 +167,13 @@ def needs_datetime_grounding(user_text: str) -> bool:
 
 
 _ANTI_QUESTION_DIRECTIVE = "End this reply with a plain period (.). Do NOT include a question mark or ask a follow-up question."
+_CLARIFY_EXEMPT_RE = re.compile(
+    r"\b(?:remind(?:er)?|schedule|alarm)\b.{0,50}\b(?:yesterday|last\s+(?:week|month|year|night)|ago)\b"
+    r"|\b(?:yesterday|last\s+(?:week|month|year|night))\b.{0,50}\b(?:remind(?:er)?|schedule|alarm)\b"
+    r"|^(?:what|who|where)\s+(?:are|is|were|was)\s+(?:they|them|he|she|it|that|this|those|these)\b"
+    r"|^(?:what\s+happened\s+to\s+(?:it|them|him|her|that|this)|what\s+about\s+(?:them|him|her|it))\b",
+    re.IGNORECASE,
+)
 
 
 def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "") -> str:
@@ -174,6 +181,8 @@ def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "")
     raw = str(user_text or "").strip()
     if _STOP_QUESTIONS_RE.search(raw):
         return _ANTI_QUESTION_DIRECTIVE
+    if raw and _CLARIFY_EXEMPT_RE.search(raw):
+        return ""
     assts = [_strip_expr_global(str(m.get("content") or "")).strip() for m in reversed(history or []) if str(m.get("role") or "").lower() == "assistant"]
     if assts and assts[0].endswith("?"):
         return _ANTI_QUESTION_DIRECTIVE
@@ -1029,7 +1038,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         vibe = analyze_turn_vibe(effective_msg, history, time_slot=str(snap_cur.get("time_slot") or "night"))
         vibe_name = vibe["vibe"]
         vibe_part = f"\n\n{format_vibe_note(vibe)}"
-        style_part = self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
+        needs_clarify = bool(_CLARIFY_EXEMPT_RE.search(effective_msg))
+        style_part = "" if needs_clarify else self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
         anti_rep = build_anti_repetition_note(history)
         anti_q = "" if active_study_mode == "quiz" else build_anti_question_note(history, effective_msg)
         anti_rep_part = f"\n\n{anti_rep}" if anti_rep else ""

@@ -285,7 +285,11 @@ def register_default_tools(
         return f"Save memory to '{dest}' | Category: {str(a.get('category') or '').strip()} | Content: {str(a.get('content') or '').strip()}"
 
     def save(a: dict[str, Any]) -> str:
-        row = get_mem().add_memory(str(a.get("category") or "").strip(), str(a.get("content") or "").strip(), source=str(a.get("source") or "user"))
+        from assistant.memory.hints import validate_memory_content
+        content = str(a.get("content") or "").strip()
+        if (reason := validate_memory_content(content)) is not None:
+            raise ValueError(reason)
+        row = get_mem().add_memory(str(a.get("category") or "").strip(), content, source=str(a.get("source") or "user"))
         return f"Saved {_fmt_mem(row)}"
 
     def preview_delete(a: dict[str, Any]) -> str:
