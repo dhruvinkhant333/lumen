@@ -168,7 +168,29 @@ _DATE_TIME_QUERY_RE = re.compile(
     r"calendar|schedule|reminder|year|month|weekend|what'?s\s+the\s+date|o'?clock)\b",
     re.IGNORECASE,
 )
-_STOP_QUESTIONS_RE = re.compile(r"\b(?:stop\s+asking(?:\s+questions)?|no\s+more\s+questions|don'?t\s+ask\s+me)\b", re.IGNORECASE)
+_STOP_QUESTIONS_RE = re.compile(
+    r"\b(?:stop\s+(?:asking(?:\s+questions)?|questioning(?:\s+me)?)|"
+    r"no\s+(?:more\s+)?questions|"
+    r"don'?t\s+ask(?:\s+me)?|"
+    r"answer\s+only|just\s+(?:tell|answer)\s+me|"
+    r"tell\s+me\b[^.?!]{1,60}\bonly\b)\b",
+    re.IGNORECASE,
+)
+_SENT_BOUNDARY_Q_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def strip_trailing_question_if_forbidden(reply: str, user_text: str) -> str:
+    """Strip tacked-on trailing question sentence(s) only when the user explicitly forbade questions."""
+    text = str(reply or "").strip()
+    if not text or not _STOP_QUESTIONS_RE.search(str(user_text or "")):
+        return text
+    parts = [p.strip() for p in _SENT_BOUNDARY_Q_RE.split(text) if p.strip()]
+    if len(parts) < 2:
+        return text
+    trimmed = list(parts)
+    while len(trimmed) >= 2 and trimmed[-1].endswith("?"):
+        trimmed.pop()
+    return " ".join(trimmed) if len(trimmed) != len(parts) else text
 
 
 def needs_datetime_grounding(user_text: str) -> bool:
@@ -1282,7 +1304,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 if beats:
                     emit("expression_beats", {"entity_id": ent_id, "beats": beats})
         else:
-            reply = _clean_assistant_reply(res.content)
+            reply = strip_trailing_question_if_forbidden(_clean_assistant_reply(res.content), message)
             verdict = TruthGuard.check(reply, tool_called=False, has_kb_hits=bool(kb_hits))
             if verdict.blocked and active_ent["kind"] != "pet":
                 retry_tools = ollama_tools or build_ollama_tool_schemas(reg)
@@ -1326,7 +1348,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                         if beats:
                             emit("expression_beats", {"entity_id": ent_id, "beats": beats})
                     return
-                retry_reply = _clean_assistant_reply(retry_res.content) if retry_res.ok else ""
+                retry_reply = strip_trailing_question_if_forbidden(_clean_assistant_reply(retry_res.content), message) if retry_res.ok else ""
                 if not retry_reply or TruthGuard.check(retry_reply, tool_called=False, has_kb_hits=bool(kb_hits)).blocked:
                     reply = TRUTH_GUARD_FALLBACK_REPLY
                 else:

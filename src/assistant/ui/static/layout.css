@@ -545,6 +545,26 @@ button, input, textarea, select {
   background: #0f172a;
   color: #f1f5f9;
 }
+.hub-select, #asset-entity-select, #entities-modal select {
+  color-scheme: dark;
+  min-width: 120px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.82);
+  color: rgba(var(--text-rgb), 0.94);
+  font-size: 12px;
+  padding: 5px 9px;
+  outline: none;
+  cursor: pointer;
+}
+.hub-select:hover, .hub-select:focus, #asset-entity-select:hover, #asset-entity-select:focus {
+  border-color: var(--accent);
+  background: rgba(15, 23, 42, 0.94);
+}
+.hub-select option, #asset-entity-select option, #entities-modal select option {
+  background: #0f172a;
+  color: #f1f5f9;
+}
 .mem-save-btn {
   appearance: none; border-radius: 8px; border: 1px solid var(--accent);
   background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 600; padding: 5px 10px; cursor: pointer;

@@ -120,7 +120,9 @@ export function createTelemetryMonitor(container, { onUnloadModel } = {}) {
     const gpu = h?.gpu || {}, ramData = h?.ram || {}, disk = h?.disk || {};
     pstateBadge.classList.remove("pstate-idle", "pstate-active", "pstate-throttled");
     if (gpu.available) {
-      const label = gpu.state_label || (gpu.throttled ? "throttled" : (gpu.pstate === "P8" ? "idle" : "active"));
+      const label = gpu.throttled === false
+        ? (gpu.pstate === "P8" ? "idle" : "active")
+        : (gpu.state_label || (gpu.throttled ? "throttled" : (gpu.pstate === "P8" ? "idle" : "active")));
       if (label === "throttled") {
         pstateBadge.classList.add("pstate-throttled");
         pstateBadge.textContent = `${gpu.pstate || "P5"} Throttled!`;
