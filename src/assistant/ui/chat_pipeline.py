@@ -779,9 +779,64 @@ def _run_tool_and_reply(self, reg: Any, client: OllamaClient, call: tuple[str, d
     emit("token", {"text": fallback})
     return fallback
 
-def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_fn: Callable[..., Any] | None = None) -> None:
+def _run_cloud_approved_chat(self, message: str, sid: str, ent_id: str, memory: MemoryStore, emit: EmitFn, *, approved_preview: bool) -> None:
+    from assistant.models.router import CloudClient, redact_secrets
+    from assistant.permissions.registry import PermissionRegistry
+    if not approved_preview:
+        emit("error", {"message": "Cloud route requires explicit approved_preview: true."})
+        emit("done", {"reply": "", "route": "cloud", "user_text": message})
+        return
+    if not (self.cfg.cloud_url and self.cfg.cloud_api_key and self.cfg.cloud_model):
+        emit("error", {"message": "Cloud provider is not configured."})
+        emit("done", {"reply": "", "route": "cloud", "user_text": message})
+        return
+    history = memory.recent_chat_messages(session_id=sid, limit=4)
+    msgs: list[dict[str, str]] = []
+    redactions = 0
+    for h in history:
+        c, n = redact_secrets(str(h.get("content") or ""))
+        redactions += n
+        msgs.append({"role": str(h.get("role") or "user"), "content": c})
+    clean_msg, n_msg = redact_secrets(message)
+    redactions += n_msg
+    msgs.append({"role": "user", "content": clean_msg})
+    self.set_state("THINKING")
+    res = CloudClient.from_config(self.cfg).chat(msgs, model=self.cfg.cloud_model)
+    reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
+    reg.log_audit(
+        "cloud_chat", "confirm_write",
+        {"host": res.host, "model": res.model, "redactions": redactions},
+        "allowed_preview", "ok" if res.ok else "error", res.error or res.host,
+    )
+    if res.ok:
+        reply = res.content.strip()
+        emit("token", {"text": reply})
+        memory.add_chat_message(sid, "user", message, entity_id=ent_id)
+        memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
+        emit("done", {"reply": reply, "lang": "en", "route": "cloud", "model": res.model, "host": res.host, "user_text": message})
+    else:
+        emit("error", {"message": f"Cloud error: {res.error or 'request failed'}"})
+        emit("done", {"reply": "", "lang": "en", "route": "cloud", "user_text": message})
+
+
+def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_fn: Callable[..., Any] | None = None, route_mode: str = "local", approved_preview: bool = False) -> None:
     mode = think_mode if think_mode in {"auto", "on", "off"} else self.think_mode
     active_lang = "en"
+    rm = str(route_mode or "local").strip().lower()
+    if rm == "cloud":
+        memory, sid = MemoryStore(self.cfg.memory_db_path), self._current_session_id()
+        self.tl.emit = emit
+        self.begin_turn()
+        try:
+            ent_id = self.active_entity()["id"]
+            _run_cloud_approved_chat(self, message, sid, ent_id, memory, emit, approved_preview=approved_preview)
+        finally:
+            if hasattr(self, "end_turn"):
+                self.end_turn()
+            memory.close()
+            self.set_state("IDLE")
+            self.tl.emit = None
+        return
     mode_toggle = detect_typed_voice_mode(message)
     with self.lock:
         self.think_mode = mode

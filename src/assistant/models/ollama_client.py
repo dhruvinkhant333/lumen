@@ -72,25 +72,41 @@ class OllamaClient:
         temperature: float | None = None,
         num_predict: int | None = None,
         repeat_penalty: float | None = None,
+        images: list[str] | None = None,
     ) -> dict[str, Any]:
-        max_toks = int(num_predict) if num_predict is not None else (1024 if think else min(self.num_predict, 512))
+        clean_images = [img for img in (images or []) if isinstance(img, str) and img]
+        out_messages = messages
+        if clean_images:
+            out_messages = [dict(m) for m in messages]
+            for idx in range(len(out_messages) - 1, -1, -1):
+                if out_messages[idx].get("role") == "user":
+                    existing_imgs = out_messages[idx].get("images")
+                    merged = list(existing_imgs) if isinstance(existing_imgs, list) else []
+                    merged.extend(clean_images)
+                    out_messages[idx]["images"] = merged
+                    break
+        has_images = bool(clean_images) or any(
+            isinstance(m, dict) and bool(m.get("images")) for m in out_messages
+        )
+        effective_think = False if has_images else bool(think)
+        max_toks = int(num_predict) if num_predict is not None else (1024 if effective_think else min(self.num_predict, 512))
         if temperature is not None:
             temp = float(temperature)
         else:
-            temp = 0.6 if think else (0.35 if self.temperature is None else self.temperature)
+            temp = 0.6 if effective_think else (0.35 if self.temperature is None else self.temperature)
         opts: dict[str, Any] = {"num_ctx": self.num_ctx, "num_predict": max_toks, "temperature": temp}
         rp = (
             1.14
-            if (repeat_penalty is None and not think and response_format is None and temp > 0)
+            if (repeat_penalty is None and not effective_think and response_format is None and temp > 0)
             else repeat_penalty
         )
         if rp is not None and float(rp) > 0:
             opts["repeat_penalty"] = float(rp)
         payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": out_messages,
             "stream": stream,
-            "think": bool(think),
+            "think": effective_think,
             "options": opts,
         }
         if response_format is not None:
@@ -183,6 +199,7 @@ class OllamaClient:
         temperature: float | None = None,
         num_predict: int | None = None,
         timeout_s: float | None = None,
+        images: list[str] | None = None,
     ) -> OllamaResult:
         """Send a non-streaming chat request to the local Ollama endpoint."""
         m = model or self.model
@@ -190,6 +207,7 @@ class OllamaClient:
         payload = self._build_payload(
             messages, m, stream=False, think=think,
             response_format=fmt, temperature=temperature, num_predict=num_predict,
+            images=images,
         )
         return self._execute(payload, m, lambda p: self._post_chat(p, timeout_s=timeout_s))
 

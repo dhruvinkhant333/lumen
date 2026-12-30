@@ -38,14 +38,15 @@ export function computeStageCenterX() {
   const chatPanel = document.getElementById("chat-panel");
   if (chatPanel && !chatPanel.classList.contains("hidden")) {
     const r = chatPanel.getBoundingClientRect();
-    if (r.width > 0 && r.left > vw * 0.4) rightEdge = Math.min(rightEdge, r.left);
+    if (r.width > 0 && r.left > vw * 0.25) rightEdge = Math.min(rightEdge, r.left);
   }
   const monitor = document.getElementById("monitor-card");
-  if (!monitor || monitor.classList.contains("hidden")) return 0.5;
-  const r = monitor.getBoundingClientRect();
-  if (r.width > 0 && r.right < rightEdge - 140) leftEdge = Math.max(leftEdge, r.right);
+  if (monitor && !monitor.classList.contains("hidden")) {
+    const mr = monitor.getBoundingClientRect();
+    if (mr.width > 0 && mr.right < rightEdge - 140) leftEdge = Math.max(leftEdge, mr.right);
+  }
   const midPx = (leftEdge + rightEdge) * 0.5;
-  return clamp(midPx / vw, 0.34, 0.58);
+  return clamp(midPx / vw, 0.20, 0.58);
 }
 
 /** Subtle horizontal pivot bias for Mode B 3D world framing matching the open stage center. */

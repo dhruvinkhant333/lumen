@@ -308,6 +308,10 @@ class UIBridge:
     def revoke_permission(self, tool: str): return _data.revoke_permission(self, tool)
     def list_jobs(self, limit: int = 20): return _data.list_jobs(self, limit)
     def submit_job(self, kind: str): return _data.submit_job(self, kind)
+    def cloud_ready(self): return _data.cloud_ready(self)
+    def vision_ask(self, body: dict[str, Any]): return _data.vision_ask(self, body)
+    def hybrid_preview(self, body: dict[str, Any]): return _data.hybrid_preview(self, body)
+    def build_handoff_pack(self, body: dict[str, Any]): return _data.build_handoff_pack(self, body)
 
     # --- Chat pipeline ---
     def _kb_hits(self, text: str, reg: Any): return _chat._kb_hits(self, text, reg)
@@ -317,8 +321,8 @@ class UIBridge:
     def _apply_envelope_meta(self, meta: dict[str, Any], emit: EmitFn, ent_id: str): return _chat._apply_envelope_meta(self, meta, emit, ent_id)
     def _stream_envelope_turn(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, ent_id: str, *, defer_tokens_if_speak: bool = False, on_stream_tok: Callable[[str], None] | None = None): return _chat._stream_envelope_turn(self, client, msgs, think, emit, ent_id, defer_tokens_if_speak=defer_tokens_if_speak, on_stream_tok=on_stream_tok)
     def _run_tool_and_reply(self, reg: Any, client: OllamaClient, call: tuple[str, dict[str, Any]], user_text: str, active_lang: str, emit: EmitFn, *, voice: bool = False): return _chat._run_tool_and_reply(self, reg, client, call, user_text, active_lang, emit, voice=voice)
-    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False) -> None:
-        return _chat.run_chat(self, message, think_mode, emit, lang=lang, speak=speak, route_fn=route_turn_intent)
+    def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en", speak: bool = False, *, route_mode: str = "local", approved_preview: bool = False) -> None:
+        return _chat.run_chat(self, message, think_mode, emit, lang=lang, speak=speak, route_fn=route_turn_intent, route_mode=route_mode, approved_preview=approved_preview)
 
     # --- Voice pipeline ---
     def _speak_reply_sse(self, reply: str, active_ent: dict[str, Any], voice_cfg: Config, skip_tts: bool, active_lang: str, emit: EmitFn, *, use_prep: bool = False, expression: str | None = None, user_text: str = '', emit_token_before_audio: bool = False, defer_token_to_audio_start: bool = False, router_ms: float = 0.0, llm_ms: float = 0.0): return _voice._speak_reply_sse(self, reply, active_ent, voice_cfg, skip_tts, active_lang, emit, use_prep=use_prep, expression=expression, user_text=user_text, emit_token_before_audio=emit_token_before_audio, defer_token_to_audio_start=defer_token_to_audio_start, router_ms=router_ms, llm_ms=llm_ms)
@@ -500,14 +504,22 @@ class _Handler(BaseHTTPRequestHandler):
                 try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
                 except OSError: pass
             bridge.stream_voice_stop(rec[0], rec[1], v_lang, emit_v); return
+        if path == "/api/vision/ask": c, d = bridge.vision_ask(body if isinstance(body, dict) else {}); self._json(c, d); return
+        if path == "/api/hybrid/preview": c, d = bridge.hybrid_preview(body if isinstance(body, dict) else {}); self._json(c, d); return
+        if path == "/api/handoff/pack": c, d = bridge.build_handoff_pack(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/chat":
             msg = str(body.get("message") or "").strip()
             if not msg: self._json(400, {"error": "Empty message."}); return
+            rm = str(body.get("route_mode") or "local").strip().lower()
+            approved = body.get("approved_preview") is True
+            if rm not in {"local", "cloud"}: self._json(400, {"ok": False, "error": "Invalid route_mode. Use 'local' or 'cloud'."}); return
+            if rm == "cloud" and not approved: self._json(400, {"ok": False, "error": "Cloud route requires explicit approved_preview: true."}); return
+            if rm == "cloud" and not bridge.cloud_ready()[0]: self._json(400, {"ok": False, "error": bridge.cloud_ready()[1]}); return
             self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8"); self.send_header("Cache-Control", "no-cache"); self.send_header("X-Accel-Buffering", "no"); self.end_headers()
             def emit(event: str, data: dict[str, Any]) -> None:
                 try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
                 except OSError: pass
-            bridge.run_chat(msg, str(body.get("think_mode") or "auto"), emit, lang=_norm_req_lang(body.get("lang") or body.get("language"), default="auto"), speak=bool(body.get("speak", False))); return
+            bridge.run_chat(msg, str(body.get("think_mode") or "auto"), emit, lang=_norm_req_lang(body.get("lang") or body.get("language"), default="auto"), speak=bool(body.get("speak", False)), route_mode=rm, approved_preview=approved); return
         self._json(404, {"error": "Not found."})
     def do_DELETE(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
