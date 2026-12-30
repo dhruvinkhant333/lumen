@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from assistant.actions.platform_adapters import detect_audio_backend, detect_capture_adapter  # noqa: E402
 from assistant.actions.tools import get_system_health  # noqa: E402
 from assistant.config import Config, load_config  # noqa: E402
 from assistant.hardware import own_vram_mib_from_ps, probe_hardware, resolve_hardware_profile  # noqa: E402
@@ -76,19 +77,23 @@ def _check_voice(cfg: Config) -> list[dict[str, Any]]:
     k_voices = k_voices if k_voices.is_absolute() else cfg.workspace_root / k_voices
     kokoro_ok = k_model.is_file() and k_voices.is_file()
     whisper_small = (_hf_cache_dir() / "models--Systran--faster-whisper-small.en").is_dir() or (cfg.workspace_root / "models" / "whisper" / "small.en").is_dir()
-    pw_found = [b for b in ("pw-cat", "pw-play") if shutil.which(b)]
+    audio = detect_audio_backend(which_fn=shutil.which)
+    audio_ready = bool(audio["record_tool"] and audio["play_tool"])
+    audio_detail = f"backend={audio['backend']}, rec={audio['record_tool'] or 'none'}, play={audio['play_tool'] or 'none'}, stream={audio['stream_tool'] or 'wav-fallback'}"
     return [
         _item("Kokoro ONNX", "PASS" if kokoro_ok else "WARN", "model + voices ready" if kokoro_ok else f"missing {k_model.name}/{k_voices.name}"),
         _item("Whisper small.en", "PASS" if whisper_small else "WARN", f"small.en cached={whisper_small}, pkg={importlib.util.find_spec('faster_whisper') is not None}"),
-        _item("PipeWire audio", "PASS" if len(pw_found) == 2 else "WARN", f"found: {', '.join(pw_found) or 'none'}"),
+        _item("PipeWire audio", "PASS" if audio_ready else "WARN", audio_detail),
     ]
 
 
 def _check_desktop_utils() -> list[dict[str, Any]]:
-    pdf, spec, ff = shutil.which("pdftotext"), shutil.which("spectacle"), shutil.which("ffmpeg")
+    pdf, ff = shutil.which("pdftotext"), shutil.which("ffmpeg")
+    cap = detect_capture_adapter(which_fn=shutil.which)
+    cap_name = cap.name if cap else "none"
     return [
         _item("PDF KB (pdftotext)", "PASS" if pdf else "WARN", pdf or "missing (PDF indexing disabled)"),
-        _item("Vision (spectacle+ffmpeg)", "PASS" if (spec and ff) else "WARN", f"spectacle={bool(spec)}, ffmpeg={bool(ff)}"),
+        _item("Vision (spectacle+ffmpeg)", "PASS" if (cap and ff) else "WARN", f"adapter={cap_name}, ffmpeg={bool(ff)}"),
     ]
 
 

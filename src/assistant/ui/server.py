@@ -369,10 +369,12 @@ class _Handler(BaseHTTPRequestHandler):
         _routes.dispatch_get(self, urlparse(self.path), self.server.bridge, static_dir=STATIC_DIR)  # type: ignore[attr-defined]
     def do_POST(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
-        path, bridge, n = urlparse(self.path).path, self.server.bridge, int(self.headers.get("Content-Length") or "0")  # type: ignore[attr-defined]
+        parsed, bridge = urlparse(self.path), self.server.bridge  # type: ignore[attr-defined]
+        if parsed.path == "/api/entities/upload-asset": _routes.dispatch_upload_asset(self, parsed, bridge); return
+        n = int(self.headers.get("Content-Length") or "0")
         try: body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
-        _routes.dispatch_post(self, path, body, bridge, _norm_req_lang, _chat.STUDY_MODES)
+        _routes.dispatch_post(self, parsed.path, body, bridge, _norm_req_lang, _chat.STUDY_MODES)
     def do_DELETE(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
         _routes.dispatch_delete(self, urlparse(self.path), self.server.bridge)  # type: ignore[attr-defined]

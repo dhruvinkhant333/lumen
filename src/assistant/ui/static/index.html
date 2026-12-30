@@ -112,6 +112,18 @@
           <button type="button" id="entities-modal-close" class="icon-btn" title="Close" aria-label="Close">×</button>
         </div>
         <div id="entities-modal-list" class="apps-modal-list"></div>
+        <div class="asset-upload-wrap">
+          <div class="asset-upload-row">
+            <label for="asset-entity-select" class="asset-upload-label">Target companion</label>
+            <select id="asset-entity-select" class="hub-select" aria-label="Target companion for asset upload"></select>
+          </div>
+          <div id="asset-dropzone" class="asset-dropzone" role="button" tabindex="0" aria-label="Drop a .vrm or .vrma file or click to browse">
+            <div class="asset-dropzone-title">Drop a <strong>.vrm</strong> avatar or <strong>.vrma</strong> animation here</div>
+            <div class="asset-dropzone-sub">or click to browse · max 50 MiB · glTF binary verified locally</div>
+            <input id="asset-file-input" type="file" accept=".vrm,.vrma" class="hidden" />
+          </div>
+          <div id="asset-upload-status" class="asset-upload-status hidden" role="status" aria-live="polite"></div>
+        </div>
       </div>
     </div>
 

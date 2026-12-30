@@ -13,6 +13,14 @@ import threading
 import time
 import wave
 
+from assistant.actions.platform_adapters import (
+    build_play_cmd,
+    build_record_cmd,
+    detect_audio_backend,
+    detect_audio_play_adapter,
+    detect_audio_record_adapter,
+)
+
 RECORD_CMD = "pw-record"
 PLAY_CMD = "pw-play"
 CAT_CMD = "pw-cat"
@@ -85,11 +93,20 @@ class AudioError(RuntimeError):
     """Raised when local audio recording or playback fails."""
 
 
+def audio_backend_info() -> dict[str, str | None]:
+    """Return detected Linux audio backend summary (PipeWire -> PulseAudio -> ALSA)."""
+    return detect_audio_backend(which_fn=shutil.which)
+
+
 def audio_tools_status() -> dict[str, bool]:
-    """Return availability of required PipeWire CLI tools on PATH."""
+    """Return availability of supported Linux audio CLI tools on PATH."""
+    rec = detect_audio_record_adapter(which_fn=shutil.which)
+    play = detect_audio_play_adapter(which_fn=shutil.which)
     return {
         RECORD_CMD: bool(shutil.which(RECORD_CMD)),
         PLAY_CMD: bool(shutil.which(PLAY_CMD)),
+        "record_ready": rec is not None,
+        "play_ready": play is not None,
     }
 
 
@@ -147,24 +164,16 @@ def record_push_to_talk(
     warmup_sec: float = 0.35,
 ) -> Path:
     """Record 16 kHz mono s16 WAV audio until the user presses Enter."""
-    if not shutil.which(RECORD_CMD):
-        raise AudioError("pw-record not found on PATH.")
+    adapter = detect_audio_record_adapter(which_fn=shutil.which)
+    if adapter is None:
+        raise AudioError("No Linux audio recorder found on PATH (tried: pw-record, parec, arecord).")
 
     target = Path(out_path)
     stderr_snippet = ""
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(
-            [
-                RECORD_CMD,
-                "--rate",
-                "16000",
-                "--channels",
-                "1",
-                "--format",
-                "s16",
-                str(target),
-            ],
+            build_record_cmd(adapter, target, rate=16000, channels=1),
             shell=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -177,7 +186,7 @@ def record_push_to_talk(
         except (EOFError, KeyboardInterrupt):
             pass
     except OSError as exc:
-        raise AudioError(f"Failed to start {RECORD_CMD}: {exc}") from exc
+        raise AudioError(f"Failed to start {adapter.name}: {exc}") from exc
     finally:
         try:
             if proc is not None:
@@ -193,9 +202,10 @@ def record_push_to_talk(
 
 
 def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) -> None:
-    """Play a WAV file via pw-play (interruptible via stop_event / stop_active_playback)."""
-    if not shutil.which(PLAY_CMD):
-        raise AudioError("pw-play not found on PATH.")
+    """Play a WAV file via PipeWire/PulseAudio/ALSA (interruptible via stop_event)."""
+    adapter = detect_audio_play_adapter(which_fn=shutil.which)
+    if adapter is None:
+        raise AudioError("No Linux audio player found on PATH (tried: pw-play, paplay, aplay).")
 
     target = Path(wav_path)
     if not target.exists():
@@ -207,7 +217,7 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(
-            [PLAY_CMD, str(target)],
+            build_play_cmd(adapter, target),
             shell=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -223,7 +233,7 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
     except OSError as exc:
         if eff_stop is not None and eff_stop.is_set():
             return
-        raise AudioError(f"Failed to run {PLAY_CMD}: {exc}") from exc
+        raise AudioError(f"Failed to run {adapter.name}: {exc}") from exc
     finally:
         if proc is not None:
             unregister_playback_proc(proc)
@@ -235,7 +245,7 @@ def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) ->
         return
     if proc is not None and proc.returncode not in (0, None):
         suffix = f": {stderr}" if stderr else ""
-        raise AudioError(f"{PLAY_CMD} exited with status {proc.returncode}{suffix}")
+        raise AudioError(f"{adapter.name} exited with status {proc.returncode}{suffix}")
 
 
 def split_sentences(text: str, min_chars: int = 24) -> list[str]:

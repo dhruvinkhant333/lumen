@@ -181,6 +181,47 @@ def dispatch_get(h: Any, parsed: ParseResult, bridge: Any, static_dir: Path = ST
     h._json(404, {"error": "Not found."})
 
 
+def dispatch_upload_asset(h: Any, parsed: ParseResult, bridge: Any) -> None:
+    """Handle CSRF-protected binary or base64-JSON .vrm/.vrma upload with hard size caps."""
+    import base64, json
+    from assistant.entities.registry import MAX_ASSET_BYTES
+    from assistant.ui.data_routes import upload_entity_asset
+    raw_len = h.headers.get("Content-Length") or "0"
+    try:
+        n = int(raw_len)
+    except ValueError:
+        h._json(400, {"ok": False, "error": "Invalid Content-Length."}); return
+    if n < 0:
+        h._json(400, {"ok": False, "error": "Invalid Content-Length."}); return
+    ctype = (h.headers.get("Content-Type") or "").lower().split(";", 1)[0].strip()
+    if ctype == "application/json":
+        max_json = int(MAX_ASSET_BYTES * 4 // 3) + 65536
+        if n > max_json:
+            h._json(413, {"ok": False, "error": "Upload payload exceeds 50 MiB limit."}); return
+        try:
+            body = json.loads(h.rfile.read(n).decode("utf-8")) if n > 0 else {}
+        except (ValueError, UnicodeDecodeError):
+            h._json(400, {"ok": False, "error": "Invalid JSON."}); return
+        if not isinstance(body, dict):
+            h._json(400, {"ok": False, "error": "Expected JSON object."}); return
+        entity_id = str(body.get("entity_id") or body.get("entity") or "aria")
+        filename = str(body.get("filename") or "")
+        b64 = str(body.get("content_b64") or "")
+        try:
+            raw_bytes = base64.b64decode(b64, validate=True) if b64 else b""
+        except (ValueError, TypeError):
+            h._json(400, {"ok": False, "error": "Invalid base64 payload."}); return
+    else:
+        if n > MAX_ASSET_BYTES:
+            h._json(413, {"ok": False, "error": "Uploaded file exceeds 50 MiB limit."}); return
+        qs = parse_qs(parsed.query)
+        entity_id = (qs.get("entity_id") or qs.get("entity") or [h.headers.get("X-Entity-Id") or "aria"])[0]
+        filename = (qs.get("filename") or [h.headers.get("X-Filename") or ""])[0]
+        raw_bytes = h.rfile.read(n) if n > 0 else b""
+    code, resp = upload_entity_asset(bridge, entity_id, filename, raw_bytes)
+    h._json(code, resp)
+
+
 def dispatch_post(h: Any, path: str, body: Any, bridge: Any, norm_lang: Callable[..., str], study_modes: Any) -> None:
     if (fn := POST_EXACT.get(path)) is not None: c, d = fn(bridge, body); h._json(c, d); return
     if path == "/api/voice/stop":

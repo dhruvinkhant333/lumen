@@ -1355,3 +1355,28 @@ def get_custom_tools(self) -> dict[str, Any]:
         for s in specs
     ]
     return {"ok": True, "tools": tools, "warnings": warnings}
+
+
+def upload_entity_asset(self, entity_id: str, filename: str, data: bytes) -> tuple[int, dict[str, Any]]:
+    """Validate, atomically store, and audit a .vrm/.vrma upload under data/entities/."""
+    from assistant.entities.registry import MAX_ASSET_BYTES
+    from assistant.permissions.registry import PermissionRegistry
+    reg = PermissionRegistry(self.cfg.workspace_root, self.cfg.audit_log)
+    safe_meta = {"entity_id": str(entity_id or "")[:40], "filename": str(filename or "")[:120], "bytes": len(data or b"")}
+    if data and len(data) > MAX_ASSET_BYTES:
+        reg.log_audit("upload_entity_asset", "confirm_write", safe_meta, "denied", "error", "size_limit")
+        return 413, {"ok": False, "error": f"Uploaded file exceeds {MAX_ASSET_BYTES // (1024 * 1024)} MiB limit."}
+    try:
+        saved = self.life.entities.save_asset(entity_id, filename, data)
+    except ValueError as exc:
+        reg.log_audit("upload_entity_asset", "confirm_write", safe_meta, "denied", "error", str(exc))
+        return 400, {"ok": False, "error": str(exc)}
+    except OSError as exc:
+        reg.log_audit("upload_entity_asset", "confirm_write", safe_meta, "allowed_user", "error", str(exc))
+        return 500, {"ok": False, "error": f"Failed to store asset: {exc}"}
+    reg.log_audit(
+        "upload_entity_asset", "confirm_write",
+        {"entity_id": saved["entity_id"], "filename": saved["filename"], "bytes": saved["bytes"]},
+        "allowed_user", "ok", saved["path"],
+    )
+    return 200, {"ok": True, "asset": saved, **entities_payload(self)}
