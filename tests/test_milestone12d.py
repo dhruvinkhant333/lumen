@@ -220,21 +220,23 @@ class Milestone12DTests(unittest.TestCase):
 
         self.srv.bridge._client_override = _CapLLM()
         self.srv.bridge.run_chat("What is today's date and time?", "off", lambda _e, _d: None, lang="en")
-        sys_txt = captured["msgs"][0]["content"]
+        prefix_sys = captured["msgs"][0]["content"]
         lang_sys = captured["msgs"][-2]["content"]
         for bad in ("yaad aa gayi", "chalo bhaago", "kya chal raha", "Arre bas chill"):
-            self.assertNotIn(bad.lower(), sys_txt.lower())
-        self.assertIn("Just keeping an eye on your code.", sys_txt)
+            self.assertNotIn(bad.lower(), prefix_sys.lower())
+            self.assertNotIn(bad.lower(), lang_sys.lower())
+        self.assertIn("Just keeping an eye on your code.", lang_sys)
         self.assertIn("English only", lang_sys)
 
-        # (c) Grounded exact local date and time in dynamic suffix while static prefix stays invariant
+        # (c) Grounded exact local date and time in trailing dynamic system message while msgs[0] stays invariant
         now_dt = datetime.now()
         expected_date = f"{now_dt.strftime('%B')} {now_dt.day}, {now_dt.year}"
-        self.assertIn(expected_date, sys_txt)
-        self.assertRegex(sys_txt, r"\b\d{1,2}:\d{2}\s+(?:AM|PM)\b")
+        self.assertIn(expected_date, lang_sys)
+        self.assertRegex(lang_sys, r"\b\d{1,2}:\d{2}\s+(?:AM|PM)\b")
         en_prefix = build_system_prompt(self.cfg, lang="en").rstrip()
-        self.assertTrue(sys_txt.startswith(en_prefix))
-        self.assertLess(len(en_prefix), sys_txt.index("Current exact local date and time:"))
+        self.assertEqual(prefix_sys, en_prefix)
+        self.assertNotIn("Current exact local date and time:", prefix_sys)
+        self.assertIn("Current exact local date and time:", lang_sys)
         fixed_note = format_local_datetime_note(datetime(2026, 12, 27, 12, 37))
         self.assertIn("Sunday, December 27, 2026, 12:37 PM", fixed_note)
 

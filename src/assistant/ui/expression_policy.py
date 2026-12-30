@@ -34,11 +34,33 @@ _REPLY_EMOJI_RE = re.compile(
     flags=re.UNICODE,
 )
 _META_LEAK_RE = re.compile(r"\s*\([^)]*(?:no\s+emoji|per\s+your\s+rules|emoji\w*\s+allowed)[^)]*\)", re.IGNORECASE)
+_CODE_SPAN_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
+_UNKNOWN_BRACKET_TAG_RE = re.compile(r"(?<!\w)\[[a-z][a-z0-9]*(?:[_ ][a-z][a-z0-9]*){0,2}\](?!\()")
+
+
+def strip_unregistered_bracket_tags(text: str) -> str:
+    """Strip unknown lowercase/snake_case stage-direction tags outside code and citations."""
+    raw = str(text or "")
+    if "[" not in raw:
+        return raw
+    parts = _CODE_SPAN_SPLIT_RE.split(raw)
+    out: list[str] = []
+    for idx, seg in enumerate(parts):
+        # Odd indices are fenced or inline code blocks — keep verbatim.
+        if idx % 2 == 1:
+            out.append(seg)
+        else:
+            cleaned = _UNKNOWN_BRACKET_TAG_RE.sub(" ", seg)
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+            cleaned = re.sub(r"[ \t]+([,.;!?])", r"\1", cleaned)
+            out.append(cleaned)
+    return "".join(out)
 
 
 def _clean_assistant_reply(text: str) -> str:
-    """Silently strip ALL stacked/inline expression tags, stray emojis, and meta-rule disclaimers."""
+    """Silently strip ALL stacked/inline expression tags, unknown stage tags, stray emojis, and meta-rule disclaimers."""
     cleaned = _META_LEAK_RE.sub("", _strip_all_expr_tags(str(text or "")))
+    cleaned = strip_unregistered_bracket_tags(cleaned)
     cleaned = _REPLY_EMOJI_RE.sub("", cleaned)
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 

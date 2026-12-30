@@ -105,40 +105,81 @@ def get_system_health(config: Config) -> dict[str, Any]:
         "mem_clk_mhz": None,
         "vram_used_mib": None,
         "vram_total_mib": None,
+        "vram_free_mb": None,
         "temp_c": None,
         "throttled": False,
+        "throttle_reasons": [],
+        "throttle_guidance": [],
         "state_label": "unavailable",
         "warning": "",
     }
-    rc, out, _err = _run_cmd([
-        "nvidia-smi",
-        "--query-gpu=pstate,clocks.mem,memory.used,memory.total,temperature.gpu",
-        "--format=csv,noheader",
-    ])
+    from assistant.hardware import (
+        HardwareSnapshot,
+        _NVIDIA_QUERY_BASIC,
+        _NVIDIA_QUERY_EXT,
+        build_throttle_guidance,
+        parse_nvidia_smi_line,
+        read_linux_power_state,
+    )
+    parsed_gpu: dict[str, Any] | None = None
+    rc, out, _err = _run_cmd(["nvidia-smi", f"--query-gpu={_NVIDIA_QUERY_EXT}", "--format=csv,noheader"])
     if rc == 0 and out:
         first_line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
-        cols = [c.strip() for c in first_line.split(",")]
-        if len(cols) >= 5:
-            pstate = cols[0].upper()
-            mem_clk = _parse_int_metric(cols[1])
-            vram_used = _parse_int_metric(cols[2])
-            vram_total = _parse_int_metric(cols[3])
-            temp_c = _parse_int_metric(cols[4])
-            # P8 is normal NVIDIA idle power-saving; flag throttle only on P5 or low mem clock while active.
-            throttled = pstate == "P5" or (pstate != "P8" and mem_clk is not None and mem_clk <= 810)
-            state_label = "throttled" if throttled else ("idle" if pstate == "P8" else "active")
-            warning = "GPU throttled/low-clock (P5 or <=810 MHz memory clock while active)." if throttled else ""
-            gpu = {
-                "available": True,
-                "pstate": pstate,
-                "mem_clk_mhz": mem_clk,
-                "vram_used_mib": vram_used,
-                "vram_total_mib": vram_total,
-                "temp_c": temp_c,
-                "throttled": throttled,
-                "state_label": state_label,
-                "warning": warning,
-            }
+        parsed_gpu = parse_nvidia_smi_line(first_line, extended=True)
+    if parsed_gpu is None:
+        rc2, out2, _err2 = _run_cmd(["nvidia-smi", f"--query-gpu={_NVIDIA_QUERY_BASIC}", "--format=csv,noheader"])
+        if rc2 == 0 and out2:
+            first_line = next((ln.strip() for ln in out2.splitlines() if ln.strip()), "")
+            parsed_gpu = parse_nvidia_smi_line(first_line, extended=False)
+    if parsed_gpu is not None:
+        pstate = str(parsed_gpu["pstate"] or "").upper()
+        mem_clk = parsed_gpu["mem_clock_mhz"]
+        vram_used = parsed_gpu["vram_used_mib"]
+        vram_total = parsed_gpu["vram_total_mib"]
+        vram_free = parsed_gpu["vram_free_mib"]
+        temp_c = parsed_gpu["gpu_temp_c"]
+        reasons = list(parsed_gpu["throttle_reasons"])
+        ac_online, platform_profile = read_linux_power_state()
+        snap = HardwareSnapshot(
+            cpu_cores=os.cpu_count() or 1,
+            ram_total_mib=ram.get("total_mb"),
+            ram_available_mib=None,
+            gpu_detected=True,
+            gpu_name=parsed_gpu["gpu_name"],
+            vram_total_mib=vram_total,
+            vram_used_mib=vram_used,
+            vram_free_mib=vram_free,
+            pstate=pstate,
+            mem_clock_mhz=mem_clk,
+            gpu_temp_c=temp_c,
+            throttle_reasons=tuple(reasons),
+            ac_online=ac_online,
+            platform_profile=platform_profile,
+        )
+        guidance = build_throttle_guidance(snap)
+        # P8 is normal NVIDIA idle power-saving; flag throttle only on P5, active power/thermal flags, or low mem clock while active.
+        throttled = pstate == "P5" or bool(reasons) or (pstate != "P8" and mem_clk is not None and mem_clk <= 810)
+        state_label = "throttled" if throttled else ("idle" if pstate == "P8" else "active")
+        warning = guidance[0] if (throttled and guidance) else (
+            "GPU throttled/low-clock (P5 or <=810 MHz memory clock while active)." if throttled else ""
+        )
+        gpu = {
+            "available": True,
+            "name": parsed_gpu["gpu_name"],
+            "pstate": pstate,
+            "mem_clk_mhz": mem_clk,
+            "vram_used_mib": vram_used,
+            "vram_total_mib": vram_total,
+            "vram_free_mb": vram_free,
+            "temp_c": temp_c,
+            "throttled": throttled,
+            "throttle_reasons": reasons,
+            "throttle_guidance": guidance,
+            "ac_online": ac_online,
+            "platform_profile": platform_profile,
+            "state_label": state_label,
+            "warning": warning,
+        }
     return {"ram": ram, "disk": disk, "gpu": gpu}
 
 def _git_status(root: Path) -> str:
@@ -285,7 +326,11 @@ def register_default_tools(
         return f"Save memory to '{dest}' | Category: {str(a.get('category') or '').strip()} | Content: {str(a.get('content') or '').strip()}"
 
     def save(a: dict[str, Any]) -> str:
-        row = get_mem().add_memory(str(a.get("category") or "").strip(), str(a.get("content") or "").strip(), source=str(a.get("source") or "user"))
+        from assistant.memory.hints import validate_memory_content
+        content = str(a.get("content") or "").strip()
+        if (reason := validate_memory_content(content)) is not None:
+            raise ValueError(reason)
+        row = get_mem().add_memory(str(a.get("category") or "").strip(), content, source=str(a.get("source") or "user"))
         return f"Saved {_fmt_mem(row)}"
 
     def preview_delete(a: dict[str, Any]) -> str:

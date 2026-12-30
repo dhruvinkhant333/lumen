@@ -13,7 +13,9 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from assistant.actions.tools import get_system_health  # noqa: E402
 from assistant.config import Config, load_config  # noqa: E402
+from assistant.hardware import own_vram_mib_from_ps, probe_hardware, resolve_hardware_profile  # noqa: E402
 from assistant.knowledge.semantic import semantic_status  # noqa: E402
+from assistant.models.ollama_client import OllamaClient  # noqa: E402
 
 
 def _item(name: str, status: str, detail: str, *, critical: bool = False) -> dict[str, Any]:
@@ -91,18 +93,59 @@ def _check_desktop_utils() -> list[dict[str, Any]]:
 
 
 def _check_knowledge(cfg: Config) -> dict[str, Any]:
+    from assistant.knowledge.semantic import CHUNKING_VERSION, DISTANCE_METRIC
+
     db_path, entries, vectors = cfg.knowledge_db_path, 0, 0
+    mismatch_reason = ""
     if db_path.is_file():
         try:
             with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
                 entries = int((conn.execute("SELECT COUNT(*) FROM entries").fetchone() or (0,))[0])
+                meta = {str(r[0]): str(r[1]) for r in conn.execute("SELECT key, value FROM meta")} if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone() else {}
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_vectors'").fetchone():
                     vectors = int((conn.execute("SELECT COUNT(*) FROM knowledge_vectors").fetchone() or (0,))[0])
+                    if vectors > 0 and cfg.knowledge_semantic_enabled:
+                        stored_model = meta.get("embedding_model", "")
+                        stored_chunk = meta.get("chunking_version", "")
+                        stored_metric = meta.get("distance_metric", "")
+                        if not stored_model:
+                            mismatch_reason = "legacy unlabeled vectors (run Re-index KB / rebuild_vectors)"
+                        elif stored_model != cfg.knowledge_semantic_model:
+                            mismatch_reason = f"embedding model mismatch ({stored_model} != {cfg.knowledge_semantic_model}; run Re-index KB / rebuild_vectors)"
+                        elif stored_chunk and stored_chunk != CHUNKING_VERSION:
+                            mismatch_reason = f"chunking_version mismatch ({stored_chunk} != {CHUNKING_VERSION}; run Re-index KB / rebuild_vectors)"
+                        elif stored_metric and stored_metric != DISTANCE_METRIC:
+                            mismatch_reason = f"distance_metric mismatch ({stored_metric} != {DISTANCE_METRIC}; run Re-index KB / rebuild_vectors)"
         except sqlite3.Error as exc:
             return _item("Knowledge DB", "WARN", f"read error: {exc}")
     sem = semantic_status(enabled=cfg.knowledge_semantic_enabled, model_name=cfg.knowledge_semantic_model)
     detail = f"{entries} entries, {vectors} vectors, semantic={sem['backend']} ({sem['reason']})"
+    if mismatch_reason:
+        return _item("Knowledge DB", "WARN", f"{detail} | {mismatch_reason}")
     return _item("Knowledge DB", "PASS" if db_path.is_file() else "WARN", detail if db_path.is_file() else f"not initialized ({detail})")
+
+
+def _check_hardware_profile(cfg: Config) -> tuple[dict[str, Any], dict[str, Any]]:
+    snap = probe_hardware()
+    ps_info = OllamaClient(cfg.endpoint, cfg.model, keep_alive=cfg.ollama_keep_alive).ps(timeout_s=1.0)
+    own_vram = own_vram_mib_from_ps(ps_info)
+    prof = resolve_hardware_profile(
+        snap,
+        override=cfg.hardware_profile_override,
+        safe_mode=cfg.hardware_safe_mode,
+        reserve_mib=cfg.hardware_vram_reserve_mib,
+        own_vram_mib=own_vram,
+    )
+    tips = prof.get("throttle_guidance") or []
+    own_note = f", own Ollama {own_vram} MiB" if own_vram > 0 else ""
+    detail = (
+        f"{prof['profile']} (usable VRAM {prof['usable_vram_mb']} MiB, "
+        f"reserve {prof['reserve_vram_mb']} MiB{own_note}, auto_apply={cfg.hardware_auto_apply})"
+    )
+    if tips:
+        detail += f" | {tips[0]}"
+    status = "WARN" if tips else "PASS"
+    return _item("Hardware profile", status, detail), prof
 
 
 def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
@@ -114,10 +157,17 @@ def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
         return {"ok": False, "strict": strict, "checks": checks}
     checks.extend(_check_ollama(cfg, strict=strict))
     checks.append(_check_gpu(cfg))
+    hw_item, hw_profile = _check_hardware_profile(cfg)
+    checks.append(hw_item)
     checks.extend(_check_voice(cfg))
     checks.extend(_check_desktop_utils())
     checks.append(_check_knowledge(cfg))
-    return {"ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks), "strict": strict, "checks": checks}
+    return {
+        "ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks),
+        "strict": strict,
+        "hardware_profile": hw_profile,
+        "checks": checks,
+    }
 
 
 def _print_table(report: dict[str, Any]) -> None:

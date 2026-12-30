@@ -62,6 +62,7 @@ const kbRefresh = document.getElementById("kb-refresh");
 const auditRefresh = document.getElementById("audit-refresh");
 const reminderList = document.getElementById("reminder-list");
 
+const approvalOverlay = document.getElementById("approval-overlay");
 const confirmCard = document.getElementById("confirm-modal");
 const confirmTool = document.getElementById("confirm-tool");
 const confirmPreview = document.getElementById("confirm-preview");
@@ -82,6 +83,8 @@ let isListening = false;
 let currentState = "IDLE";
 let inFlightCount = 0;
 let activeConfirmId = null;
+let prevConfirmFocus = null;
+let lastPendingConfirm = null;
 let activeStreamCtrl = null;
 let pollTimer = null;
 let appliedServerUi = false;
@@ -626,18 +629,71 @@ function attachKbChips(wrap, hits) {
   feed.scrollTop = feed.scrollHeight;
 }
 
+function isConfirmVisible() {
+  return Boolean(
+    confirmCard && !confirmCard.classList.contains("hidden")
+    && (!approvalOverlay || !approvalOverlay.classList.contains("hidden"))
+  );
+}
+
+function syncApprovalPill() {
+  if (!statePill) return;
+  const pending = Boolean(activeConfirmId);
+  statePill.classList.toggle("clickable", pending);
+  if (pending) {
+    statePill.setAttribute("role", "button");
+    statePill.setAttribute("tabindex", "0");
+    statePill.title = "Focus pending approval";
+  } else {
+    statePill.removeAttribute("role");
+    statePill.removeAttribute("tabindex");
+    statePill.removeAttribute("title");
+  }
+}
+
+function restoreConfirmFocus() {
+  const target = prevConfirmFocus;
+  prevConfirmFocus = null;
+  if (target && target.isConnected && typeof target.focus === "function") {
+    try { target.focus({ preventScroll: true }); } catch (_e) { target.focus(); }
+  }
+}
+
+function focusConfirmOverlay() {
+  if (!activeConfirmId) return;
+  if (lastPendingConfirm) showConfirm(lastPendingConfirm);
+  if (confirmOnce && typeof confirmOnce.focus === "function") {
+    try { confirmOnce.focus({ preventScroll: true }); } catch (_e) { confirmOnce.focus(); }
+  }
+}
+
 function showConfirm(pending) {
   if (!pending) {
+    const wasOpen = Boolean(activeConfirmId || isConfirmVisible());
     activeConfirmId = null;
+    lastPendingConfirm = null;
+    approvalOverlay?.classList.add("hidden");
     confirmCard.classList.add("hidden");
+    syncApprovalPill();
     syncStopButton();
+    if (wasOpen) restoreConfirmFocus();
     return;
   }
+  const isNew = activeConfirmId !== pending.id || !isConfirmVisible();
+  if (isNew && document.activeElement && !confirmCard.contains(document.activeElement)) {
+    prevConfirmFocus = document.activeElement;
+  }
   activeConfirmId = pending.id;
+  lastPendingConfirm = pending;
   confirmTool.textContent = pending.tool || "confirm_write";
   confirmPreview.textContent = pending.summary || pending.preview || "";
+  approvalOverlay?.classList.remove("hidden");
   confirmCard.classList.remove("hidden");
+  syncApprovalPill();
   setUIState("WAITING_APPROVAL");
+  if (isNew && confirmOnce && typeof confirmOnce.focus === "function") {
+    try { confirmOnce.focus({ preventScroll: true }); } catch (_e) { confirmOnce.focus(); }
+  }
 }
 
 async function resolveConfirm(decision) {
@@ -645,8 +701,12 @@ async function resolveConfirm(decision) {
   const id = activeConfirmId;
   const dec = typeof decision === "string" ? decision : (decision ? "once" : "deny");
   activeConfirmId = null;
+  lastPendingConfirm = null;
+  approvalOverlay?.classList.add("hidden");
   confirmCard.classList.add("hidden");
+  syncApprovalPill();
   syncStopButton();
+  restoreConfirmFocus();
   try {
     await fetch("/api/confirm", { method: "POST", headers: headers(), body: JSON.stringify({ id, decision: dec, approved: dec !== "deny" }) });
   } finally {
@@ -1397,6 +1457,13 @@ confirmOnce?.addEventListener("click", () => resolveConfirm("once"));
 confirmSession?.addEventListener("click", () => resolveConfirm("session"));
 confirmAlways?.addEventListener("click", () => resolveConfirm("always"));
 confirmDeny?.addEventListener("click", () => resolveConfirm("deny"));
+statePill?.addEventListener("click", () => { if (activeConfirmId) focusConfirmOverlay(); });
+statePill?.addEventListener("keydown", (ev) => {
+  if (activeConfirmId && (ev.key === "Enter" || ev.key === " ")) {
+    ev.preventDefault();
+    focusConfirmOverlay();
+  }
+});
 btnStopTurn?.addEventListener("click", () => stopActiveTurn());
 cleanViewBtn.addEventListener("click", () => setCleanView(true));
 restoreUiBtn.addEventListener("click", () => setCleanView(false));
@@ -1414,16 +1481,15 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
   if (ev.key === "Escape") {
-    const entOpen = !document.getElementById("entities-modal-backdrop")?.classList.contains("hidden");
-    const appsOpen = !document.getElementById("apps-modal-backdrop")?.classList.contains("hidden");
-    const pinOpen = !document.getElementById("pin-hint")?.classList.contains("hidden");
-    if (entOpen || appsOpen || pinOpen) return;
-    const confirmOpen = Boolean(confirmCard && !confirmCard.classList.contains("hidden"));
-    if (confirmOpen) {
+    if (isConfirmVisible()) {
       ev.preventDefault();
       resolveConfirm("deny");
       return;
     }
+    const entOpen = !document.getElementById("entities-modal-backdrop")?.classList.contains("hidden");
+    const appsOpen = !document.getElementById("apps-modal-backdrop")?.classList.contains("hidden");
+    const pinOpen = !document.getElementById("pin-hint")?.classList.contains("hidden");
+    if (entOpen || appsOpen || pinOpen) return;
     if (hubOpen) {
       ev.preventDefault();
       closeDrawer();

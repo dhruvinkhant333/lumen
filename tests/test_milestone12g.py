@@ -83,11 +83,12 @@ class Milestone12GTests(unittest.TestCase):
             # Turn 2: previous assistant ended with '?' -> anti-question cue injected!
             bridge.run_chat("Pretty good honestly.", "off", lambda _e, _d: None)
             self.assertIn("plain period", captured[-1][-2]["content"].lower())
-            # Turn 3: time/date prompt -> exact date/time line injected!
+            # Turn 3: time/date prompt -> exact date/time line injected in trailing system msg (keeps msgs[0] static)!
             bridge.run_chat("What's today's date and time?", "off", lambda _e, _d: None)
-            self.assertIn("Current exact local date and time:", captured[-1][0]["content"])
+            self.assertNotIn("Current exact local date and time:", captured[-1][0]["content"])
+            self.assertIn("Current exact local date and time:", captured[-1][-2]["content"])
 
-        expected_note = "End this reply with a plain period (.). Do NOT include a question mark or ask a follow-up question."
+        expected_note = "Keep the reply as a short, natural statement ending with a plain period."
         self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "Doing great."}], "Tell me more about Python decorators please"), "")
         self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "Doing great."}], "ok"), expected_note)
         self.assertEqual(build_anti_question_note([{"role": "assistant", "content": "What next?"}], "ok"), expected_note)

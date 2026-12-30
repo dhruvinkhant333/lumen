@@ -6,6 +6,14 @@ import json, re, sys, threading, time
 from pathlib import Path
 from typing import Any, Callable
 
+from assistant.actions.action_guard import (
+    PendingActionState,
+    TRUTH_GUARD_FALLBACK_REPLY,
+    TRUTH_GUARD_RETRY_NOTE,
+    TruthGuard,
+    build_ollama_tool_schemas,
+    should_attach_tools,
+)
 from assistant.cli import _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, pick_num_predict, should_think
 from assistant.config import Config
 from assistant.knowledge.index import should_query_knowledge
@@ -35,6 +43,7 @@ from assistant.ui.expression_policy import (
     _strip_expr_stream,
     infer_expression,
     parse_turn_directives,
+    strip_unregistered_bracket_tags,
 )
 from assistant.ui.intent_router import detect_typed_voice_mode, is_speech_negated, route_turn_intent
 from assistant.ui.voice_pipeline import _cfg_with, _entity_voice_cfg, resolve_tts_provider
@@ -43,7 +52,7 @@ EmitFn = Callable[[str, dict[str, Any]], None]
 
 
 _LANG_RULES = {
-    "en": "STRICT REPLY LANGUAGE: Reply strictly in soft, warm, natural English only.",
+    "en": "Reply in natural English only.",
 }
 
 _LANG_INLINE_TAGS = {
@@ -166,14 +175,28 @@ def needs_datetime_grounding(user_text: str) -> bool:
     return bool(_DATE_TIME_QUERY_RE.search(str(user_text or "")))
 
 
-_ANTI_QUESTION_DIRECTIVE = "End this reply with a plain period (.). Do NOT include a question mark or ask a follow-up question."
+_ANTI_QUESTION_DIRECTIVE = "Keep the reply as a short, natural statement ending with a plain period."
+_GREETING_EXEMPT_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|heya|yo|sup|good\s+(?:morning|afternoon|evening|night))"
+    r"(?:[,\s]+(?:aria|paladin|mochi|there|friend))?[!.\s]*$",
+    re.IGNORECASE,
+)
+_CLARIFY_EXEMPT_RE = re.compile(
+    r"\b(?:remind(?:er)?|schedule|alarm)\b.{0,50}\b(?:yesterday|last\s+(?:week|month|year|night)|ago)\b"
+    r"|\b(?:yesterday|last\s+(?:week|month|year|night))\b.{0,50}\b(?:remind(?:er)?|schedule|alarm)\b"
+    r"|^(?:what|who|where)\s+(?:are|is|were|was)\s+(?:they|them|he|she|it|that|this|those|these)\b"
+    r"|^(?:what\s+happened\s+to\s+(?:it|them|him|her|that|this)|what\s+about\s+(?:them|him|her|it))\b",
+    re.IGNORECASE,
+)
 
 
 def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "") -> str:
-    """Emit a crisp period-ending cue on stop-request, prior assistant '?', or short non-question turns."""
+    """Emit a brief natural statement cue on stop-request, prior assistant '?', or short non-greeting turns."""
     raw = str(user_text or "").strip()
     if _STOP_QUESTIONS_RE.search(raw):
         return _ANTI_QUESTION_DIRECTIVE
+    if raw and (_GREETING_EXEMPT_RE.match(raw) or _CLARIFY_EXEMPT_RE.search(raw)):
+        return ""
     assts = [_strip_expr_global(str(m.get("content") or "")).strip() for m in reversed(history or []) if str(m.get("role") or "").lower() == "assistant"]
     if assts and assts[0].endswith("?"):
         return _ANTI_QUESTION_DIRECTIVE
@@ -465,6 +488,28 @@ class _TurnCancelled(Exception):
     """Internal control-flow signal raised when an active turn is cancelled."""
 
 
+def _get_pending_actions(bridge: Any) -> PendingActionState:
+    state = getattr(bridge, "_pending_actions", None)
+    if state is None:
+        state = PendingActionState()
+        setattr(bridge, "_pending_actions", state)
+    return state
+
+
+def _extract_native_tool_call(res: Any) -> tuple[str, dict[str, Any]] | None:
+    calls = getattr(res, "tool_calls", None)
+    if not isinstance(calls, list) or not calls:
+        return None
+    first = calls[0]
+    if not isinstance(first, dict):
+        return None
+    name = str(first.get("name") or "").strip()
+    if not name:
+        return None
+    args = first.get("arguments")
+    return (name, dict(args) if isinstance(args, dict) else {})
+
+
 def _stream_buffered_impl(
     client: OllamaClient,
     msgs: list[dict[str, str]],
@@ -478,6 +523,7 @@ def _stream_buffered_impl(
     num_predict: int | None = None,
     temperature: float | None = None,
     cancel_event: threading.Event | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> tuple[Any, str]:
     import inspect
     from assistant.entities.registry import extract_expression_tag
@@ -521,7 +567,7 @@ def _stream_buffered_impl(
             from assistant.ui.envelope import _EXPR_FIND_RE
             pos = 0
             for m in _EXPR_FIND_RE.finditer(raw):
-                seg = _strip_expr_stream(raw[pos:m.start()])
+                seg = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:m.start()]))
                 if seg:
                     _send_tok(seg)
                 tok = (m.group(1) or m.group(2) or "").strip().lower()
@@ -529,7 +575,7 @@ def _stream_buffered_impl(
                     on_inline_expr(_resolve_expr(tok))
                 tag_gap = bool(emitted_acc)
                 pos = m.end()
-            tail = _strip_expr_stream(raw[pos:])
+            tail = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:]))
             if tail:
                 _send_tok(tail)
             return
@@ -602,6 +648,8 @@ def _stream_buffered_impl(
             opt_kw["num_predict"] = int(num_predict)
         if temperature is not None and "temperature" in params:
             opt_kw["temperature"] = float(temperature)
+        if tools and ("tools" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())):
+            opt_kw["tools"] = tools
     except (TypeError, ValueError):
         pass
     res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think, **opt_kw)
@@ -656,12 +704,14 @@ def _stream_buffered(
     repeat_penalty: float | None = 1.14,
     num_predict: int | None = None,
     temperature: float | None = None,
+    tools: list[dict[str, Any]] | None = None,
 ) -> tuple[Any, str]:
     return _stream_buffered_impl(
         client, msgs, think, emit,
         on_stream_tok=on_stream_tok, on_expr=on_expr, on_inline_expr=on_inline_expr, defer_emit=defer_emit,
         repeat_penalty=repeat_penalty, num_predict=num_predict, temperature=temperature,
         cancel_event=getattr(self, "cancel_event", None),
+        tools=tools,
     )
 
 def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
@@ -773,32 +823,39 @@ def _run_tool_and_reply(self, reg: Any, client: OllamaClient, call: tuple[str, d
     name, args = call
     self.set_state("EXECUTING"); emit("tool", {"tool": name, "name": name, "status": "running"})
     tres = self._exec_tool(reg, name, args)
+    self.tl.last_tool_res = tres
     status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
     out = str(tres.get("result", "")).strip() if tres.get("ok") else f"[{status}] {tres.get('error') or 'failed'}"
     emit("tool", {"tool": name, "name": name, "status": status, "output": out})
     if name in {"move_place", "summon_entity", "dismiss_entity"} and tres.get("ok"):
         emit("world", self.world_payload())
     if voice and name in {"open_app", "open_url", "set_reminder", "cancel_reminder", "move_place"}:
-        short = _strip_expr_global(_short_voice_tool_reply(name, args, tres, active_lang))
+        short = _clean_assistant_reply(_short_voice_tool_reply(name, args, tres, active_lang))
         emit("token", {"text": short})
         return short
     if name == "move_place" and tres.get("ok"):
-        short = _strip_expr_global(_short_voice_tool_reply(name, args, tres, active_lang))
+        short = _clean_assistant_reply(_short_voice_tool_reply(name, args, tres, active_lang))
         emit("token", {"text": short})
         return short
     self.set_state("THINKING")
-    extra = ("\n\n" + _VOICE_REPLY_HINT if voice else "") + "\n\nRespond naturally in 1 short sentence confirming the tool outcome (or honestly explaining if it was denied/failed). Do NOT output JSON."
+    extra = ("\n\n" + _VOICE_REPLY_HINT if voice else "") + "\n\nRespond naturally in 1 short sentence confirming the tool outcome (or honestly explaining if it was denied/failed). Do NOT output JSON or bracket tags."
     fmsgs = [
         {"role": "system", "content": build_system_prompt(self.cfg) + extra},
         {"role": "system", "content": _lang_rule(active_lang)},
         {"role": "user", "content": f"User request: {user_text}\nTool `{name}` ({status}): {out}{_lang_inline_tag(active_lang)}"},
     ]
-    fres = client.chat_stream(fmsgs, think=False, on_token=lambda ch: emit("token", {"text": ch}) if ch else None)
-    if fres.ok and fres.content.strip():
-        return fres.content.strip()
+    raw_chunks: list[str] = []
+    fres = client.chat_stream(fmsgs, think=False, on_token=lambda ch: raw_chunks.append(ch) if ch else None)
+    raw_reply = (fres.content or "".join(raw_chunks)).strip() if fres.ok else ""
+    if raw_reply:
+        clean_reply = _clean_assistant_reply(raw_reply)
+        if clean_reply:
+            emit("token", {"text": clean_reply})
+            return clean_reply
     fallback = out if tres.get("ok") else f"Couldn't run {name}: {tres.get('error') or status}."
-    emit("token", {"text": fallback})
-    return fallback
+    clean_fallback = _clean_assistant_reply(fallback)
+    emit("token", {"text": clean_fallback})
+    return clean_fallback
 
 def _run_cloud_approved_chat(self, message: str, sid: str, ent_id: str, memory: MemoryStore, emit: EmitFn, *, approved_preview: bool) -> None:
     from assistant.models.router import CloudClient, redact_secrets
@@ -1010,7 +1067,10 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         )
         learn_part = f"\n\n{learn_blk}" if learn_blk else ""
         snap_cur = self.life.snapshot("chatting")
-        dt_note = format_local_datetime_note() if needs_datetime_grounding(effective_msg) else ""
+        pending_actions = _get_pending_actions(self)
+        pending_slot = pending_actions.observe_user_turn(sid, effective_msg) if active_ent["kind"] != "pet" else None
+        slot_note = pending_actions.format_slot_note(sid) if pending_slot is not None else ""
+        dt_note = format_local_datetime_note() if (needs_datetime_grounding(effective_msg) or slot_note) else ""
         if self.cfg.feature_life_routines and self.cfg.feature_worlds_3d and self.cfg.ui_stage_mode != "portrait":
             world_note = self.life.prompt_note("chatting", entity=active_ent)
             life_note = f"{dt_note}\n{world_note}".strip() if dt_note else world_note
@@ -1029,7 +1089,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         vibe = analyze_turn_vibe(effective_msg, history, time_slot=str(snap_cur.get("time_slot") or "night"))
         vibe_name = vibe["vibe"]
         vibe_part = f"\n\n{format_vibe_note(vibe)}"
-        style_part = self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
+        needs_clarify = bool(_CLARIFY_EXEMPT_RE.search(effective_msg))
+        style_part = "" if needs_clarify else self._format_style_exemplars(memory, effective_msg, ent_id, active_lang)
         anti_rep = build_anti_repetition_note(history)
         anti_q = "" if active_study_mode == "quiz" else build_anti_question_note(history, effective_msg)
         anti_rep_part = f"\n\n{anti_rep}" if anti_rep else ""
@@ -1069,8 +1130,14 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                     "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
                 )
         turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
+        if slot_note:
+            turn_rule = f"{turn_rule} {slot_note}"
+        dyn_tail = dynamic_sys.strip()
+        trailing_sys = f"{dyn_tail}\n\n{turn_rule}" if dyn_tail else turn_rule
+        attach_tools = active_ent["kind"] != "pet" and should_attach_tools(effective_msg, pending_active=pending_slot is not None)
+        ollama_tools = build_ollama_tool_schemas(reg) if attach_tools else []
         prompt_history = _dedup_history_for_prompt(history)
-        msgs = [{"role": "system", "content": static_sys + dynamic_sys}, *prompt_history, {"role": "system", "content": turn_rule}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+        msgs = [{"role": "system", "content": static_sys}, *prompt_history, {"role": "system", "content": trailing_sys}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
         expr_emitted = False
         turn_expr = req_expr or vibe["expression_hint"]
         if is_showcase:
@@ -1087,7 +1154,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             turn_expr = str(name or turn_expr).strip().lower()
             self._emit_expression_event(emit, ent_id, turn_expr)
         eff_prov_c = resolve_tts_provider(voice_cfg, active_lang)
-        use_kokoro_pipe = want_speak and (not skip_tts) and eff_prov_c == "kokoro"
+        use_kokoro_pipe = want_speak and (not skip_tts) and (not attach_tools) and eff_prov_c == "kokoro"
         pipe_streamer: Any = None
         pipe_audio_sent = False
         pipe_emit_lock = threading.Lock()
@@ -1152,26 +1219,44 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 pipe_streamer.set_pending_expression(expr)
         chat_think = False if orig_speak_mode in {"say_exact", "repeat_last"} else (should_think(effective_msg, mode) and active_ent["kind"] != "pet")
         chat_num_predict = None if active_study_mode != "off" else pick_num_predict(effective_msg, default_predict=self.cfg.num_predict, think=chat_think)
-        chat_temp = _vibe_temperature(vibe_name, has_tools=bool(kb_hits))
+        chat_temp = _vibe_temperature(vibe_name, has_tools=bool(kb_hits) or attach_tools)
         if req_expr:
             chat_num_predict = min(chat_num_predict, 56)
             chat_temp = 0.48
-        res, state = self._stream_buffered(
-            client, msgs, chat_think, emit,
-            on_stream_tok=(_on_pipe_tok if use_kokoro_pipe else None),
-            on_expr=_on_expr,
-            on_inline_expr=(_on_pipe_inline_expr if use_kokoro_pipe else None),
-            defer_emit=want_speak, repeat_penalty=1.14, num_predict=chat_num_predict, temperature=chat_temp,
-        )
+        defer_for_guard = want_speak or attach_tools
+        sb_kw: dict[str, Any] = {
+            "on_stream_tok": (_on_pipe_tok if use_kokoro_pipe else None),
+            "on_expr": _on_expr,
+            "on_inline_expr": (_on_pipe_inline_expr if use_kokoro_pipe else None),
+            "defer_emit": defer_for_guard,
+            "repeat_penalty": 1.14,
+            "num_predict": chat_num_predict,
+            "temperature": chat_temp,
+        }
+        if ollama_tools:
+            sb_kw["tools"] = ollama_tools
+        res, state = self._stream_buffered(client, msgs, chat_think, emit, **sb_kw)
         c_llm_ms = (time.monotonic() - t_lc) * 1000.0
+        tool_call: tuple[str, dict[str, Any]] | None = None
+        if res.ok and active_ent["kind"] != "pet":
+            tool_call = _extract_native_tool_call(res)
+            if tool_call is None and state != "stream":
+                tool_call = parse_tool_call(res.content)
         if not res.ok:
             if pipe_streamer is not None: pipe_streamer.finish()
             emit("error", {"message": res.error or "model request failed"})
         elif self.cancel_event.is_set():
             raise _TurnCancelled()
-        elif state != "stream" and active_ent["kind"] != "pet" and (call := parse_tool_call(res.content)) is not None:
+        elif tool_call is not None:
             if pipe_streamer is not None: pipe_streamer.finish()
-            reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, call, message, active_lang, emit, voice=want_speak))
+            self.tl.last_tool_res = None
+            reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, tool_call, message, active_lang, emit, voice=want_speak))
+            if tool_call[0] == "set_reminder":
+                last_tres = getattr(self.tl, "last_tool_res", None) or {}
+                if last_tres.get("ok"):
+                    pending_actions.clear(sid)
+                else:
+                    pending_actions.ensure_reminder_slot(sid, str(tool_call[1].get("label") or effective_msg))
             if not expr_emitted:
                 turn_expr = infer_expression(reply, message)
                 self._emit_expression_event(emit, ent_id, turn_expr)
@@ -1192,11 +1277,59 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                     emit("expression_beats", {"entity_id": ent_id, "beats": beats})
         else:
             reply = _clean_assistant_reply(res.content)
+            verdict = TruthGuard.check(reply, tool_called=False, has_kb_hits=bool(kb_hits))
+            if verdict.blocked and active_ent["kind"] != "pet":
+                retry_tools = ollama_tools or build_ollama_tool_schemas(reg)
+                retry_sys = f"{trailing_sys}\n\n{TRUTH_GUARD_RETRY_NOTE}"
+                retry_msgs = [*msgs[:-2], {"role": "system", "content": retry_sys}, msgs[-1]]
+                retry_res, retry_state = self._stream_buffered(
+                    client, retry_msgs, False, emit,
+                    on_stream_tok=None, on_expr=None, on_inline_expr=None,
+                    defer_emit=True, repeat_penalty=1.14, num_predict=chat_num_predict, temperature=0.2,
+                    **({"tools": retry_tools} if retry_tools else {}),
+                )
+                retry_call = _extract_native_tool_call(retry_res) if retry_res.ok else None
+                if retry_call is None and retry_res.ok and retry_state != "stream":
+                    retry_call = parse_tool_call(retry_res.content)
+                if retry_call is not None:
+                    if pipe_streamer is not None: pipe_streamer.finish()
+                    self.tl.last_tool_res = None
+                    reply = _clean_assistant_reply(self._run_tool_and_reply(reg, client, retry_call, message, active_lang, emit, voice=want_speak))
+                    if retry_call[0] == "set_reminder":
+                        last_tres = getattr(self.tl, "last_tool_res", None) or {}
+                        if last_tres.get("ok"):
+                            pending_actions.clear(sid)
+                        else:
+                            pending_actions.ensure_reminder_slot(sid, str(retry_call[1].get("label") or effective_msg))
+                    if not expr_emitted:
+                        turn_expr = infer_expression(reply, message)
+                        self._emit_expression_event(emit, ent_id, turn_expr)
+                    memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
+                    self._maybe_emit_hint(memory, message, emit)
+                    if want_speak and reply:
+                        self._speak_reply_sse(
+                            reply, active_ent, voice_cfg, skip_tts, active_lang, emit,
+                            use_prep=use_prep, expression=turn_expr, user_text=effective_msg,
+                            defer_token_to_audio_start=True, router_ms=c_router_ms, llm_ms=c_llm_ms,
+                        )
+                    elif reply:
+                        beats = build_expression_timeline(
+                            reply, user_text=effective_msg, cues=None, base_expr=turn_expr,
+                            expr_map=self.life.entities.load_expressions(ent_id),
+                        )
+                        if beats:
+                            emit("expression_beats", {"entity_id": ent_id, "beats": beats})
+                    return
+                retry_reply = _clean_assistant_reply(retry_res.content) if retry_res.ok else ""
+                if not retry_reply or TruthGuard.check(retry_reply, tool_called=False, has_kb_hits=bool(kb_hits)).blocked:
+                    reply = TRUTH_GUARD_FALLBACK_REPLY
+                else:
+                    reply = retry_reply
             if not expr_emitted:
                 inferred = infer_expression(reply, message)
                 turn_expr = inferred if inferred != "soft_smile" else vibe["expression_hint"]
                 self._emit_expression_event(emit, ent_id, turn_expr)
-            if (not want_speak) and state != "stream" and reply:
+            if (not want_speak) and (defer_for_guard or state != "stream") and reply:
                 emit("token", {"text": reply})
             memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
             self._maybe_emit_hint(memory, message, emit)

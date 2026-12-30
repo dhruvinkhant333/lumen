@@ -195,7 +195,7 @@ class Milestone12BTests(unittest.TestCase):
                 return OllamaResult(ok=True, content="{}")
 
             def chat_stream(self, msgs, think=False, on_token=None, on_thinking=None, repeat_penalty=None):
-                captured["sys"] = msgs[0]["content"]
+                captured["sys"] = msgs[-2]["content"]
                 return OllamaResult(ok=True, content="Haan bolo, kya hua aaj?")
 
         self.srv.bridge._client_override = _CapLLM()

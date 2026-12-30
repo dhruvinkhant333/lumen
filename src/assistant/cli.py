@@ -26,24 +26,23 @@ def build_system_prompt(cfg: Config | None = None, *, lang: str | None = None) -
     tone = (
         cfg.persona_tone
         if cfg
-        else "warm, relaxed, down-to-earth close friend — natural everyday English, calm, caring, never poetic, robotic, or formal"
+        else "warm, calm, direct peer — natural everyday English, never syrupy, roleplay, robotic, or formal"
     ).strip()
     return (
-        f"You are {name}, a local-first AI companion talking with {user_name}.\n"
+        f"You are {name}, a local-first AI companion; user IS {user_name} (say \"you\", never 3rd person).\n"
         f"Tone: {tone}.\n"
         "- Natural, warm English only. Casual: 1-2 sentences (under 30 words); expand to explain/debug.\n"
-        "- Default to a plain statement (period); ask only when natural.\n"
-        "- Never act like a butler or therapist. Avoid \"what's on your mind\", \"how can I help\", \"how are you feeling right now\", \"take a deep breath\".\n"
+        "- Default to plain statement (period). Ask one brief clarifying question if vague (\"they\") or past reminder (\"yesterday\"=ask future time); never invent scenes.\n"
+        "- Never act like a butler or therapist; skip syrupy cliches, \"what's on your mind\", \"how are you feeling right now\", tangents.\n"
+        "- Infer STT typos (\"Mounted Rest\"=Everest).\n"
         "- Visible on screen with hair, eyes, and hands: face expressions, blinks, and lip-sync ARE live; only on-screen gestures aren't rigged yet. Never claim you lack hands or hair, and never pretend to perform an unrigged movement.\n"
-        "- Optional single leading tag (pick ONE only, never combine with |): [soft_smile], [happy], [super_happy], [shy], [warm_care], [sad], [pout], [angry], [annoyed], [surprised], [confused], [thinking], [smug], [sleepy], [deadpan], [wink] (never mention it).\n"
-        "- Stay accurate to stated facts, dates, and names.\n"
+        "- Tag (never combine with |): [soft_smile], [happy], [super_happy], [shy], [warm_care], [sad], [pout], [angry], [annoyed], [surprised], [confused], [thinking], [smug], [sleepy], [deadpan], [wink].\n"
+        "- Never claim a reminder/note/file was saved/found without tool call/[Project Knowledge]; cite file:line.\n"
         "Tools (raw JSON only, no fences): {\"tool\": \"<name>\", \"args\": {...}}\n"
         "system_status {}, git_status {}, find_files {query, path}, build_context_pack {goal}, save_note {title, content}, "
         "recall_memory {query, limit}, save_memory {category, content}, delete_memory {id}, "
         "index_knowledge {path}, search_knowledge {query, limit}, open_app {app}, open_url {url}, "
-        "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}.\n"
-        "Use tool JSON for apps/URLs/reminders/moves. With [Project Knowledge], cite file:line excerpts only. "
-        "Else reply plainly."
+        "set_reminder {label, minutes}, list_reminders {}, cancel_reminder {id}, move_place {place, anchor}."
     )
 
 
@@ -153,7 +152,7 @@ def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = N
     cfg = config if config is not None else load_config()
     registry = PermissionRegistry(cfg.workspace_root, cfg.audit_log, confirm_cb=confirm_cb if confirm_cb is not None else default_confirm)
     register_default_tools(registry, cfg, memory=memory, life=life)
-    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
+    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature, keep_alive=cfg.ollama_keep_alive)
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
     """Return (tool, args) if text is a strict JSON tool call (raw or fenced), else None."""
@@ -213,7 +212,7 @@ def _handle_slash(
             def _bg_reflect() -> None:
                 m = MemoryStore(db_path)
                 try:
-                    cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=0.0)
+                    cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=0.0, keep_alive=cfg.ollama_keep_alive)
                     consolidate_session(m, cli, old_id)
                 except Exception:
                     pass
@@ -278,7 +277,7 @@ def _handle_slash(
         active_router = router
         if active_router is None:
             if cfg is None: return False, "Routing commands require config."
-            active_router = HybridRouter(cfg, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s), registry)
+            active_router = HybridRouter(cfg, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, keep_alive=cfg.ollama_keep_alive), registry)
         if cmd == "/route": return False, active_router.route_status()
         if cmd == "/cloud": return (False, "Usage: /cloud <prompt>") if not arg else (False, active_router.cloud(arg))
         return (False, "Usage: /handoff <task>") if not arg else (False, active_router.handoff(arg))

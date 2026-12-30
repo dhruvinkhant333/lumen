@@ -110,6 +110,7 @@ def talk_once(
             tmp_path = Path(tmp.name)
         record_push_to_talk(tmp_path)
         print(f"[Transcribing with {Path(cfg.whisper_model).name}...]", flush=True)
+        hw_terms = (cfg.persona_name, "Lumen", cfg.persona_user_name, *cfg.stt_hotwords)
         transcript, detected_lang = transcribe_wav(
             tmp_path,
             model_size=cfg.whisper_model,
@@ -119,6 +120,7 @@ def talk_once(
             condition_on_previous_text=cfg.whisper_condition_on_previous_text,
             repetition_penalty=cfg.whisper_repetition_penalty,
             no_repeat_ngram_size=cfg.whisper_no_repeat_ngram_size,
+            hotwords=hw_terms,
         )
     except (AudioError, STTError, OSError) as exc:
         return str(exc)

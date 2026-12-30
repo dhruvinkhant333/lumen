@@ -6,7 +6,7 @@ import json, os, secrets, subprocess, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import urlparse
 
 from assistant.actions.desktop import ReminderScheduler
 from assistant.actions.task_center import TaskCenter
@@ -17,6 +17,7 @@ from assistant.models.ollama_client import OllamaClient
 from assistant.ui import chat_pipeline as _chat
 from assistant.ui import data_routes as _data
 from assistant.ui import expression_policy as _expr
+from assistant.ui import routes as _routes
 from assistant.ui import voice_pipeline as _voice
 from assistant.ui.intent_router import route_turn_intent
 
@@ -57,10 +58,6 @@ from assistant.ui.voice_pipeline import (  # noqa: F401
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-_TOKEN_TAG = "__COMPANION_TOKEN__"
-_AVATAR_EXTS = (".png", ".jpg", ".webp")
-_SCENE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-_MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".vrm": "model/gltf-binary", ".vrma": "model/gltf-binary", ".glb": "model/gltf-binary"}
 EmitFn = Callable[[str, dict[str, Any]], None]
 
 
@@ -183,7 +180,7 @@ class UIBridge:
         """Pre-warm local Ollama model in a daemon thread so Turn 1 avoids cold-load latency."""
         if self._client_override is not None:
             return False
-        cli = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict, self.cfg.timeout_s, temperature=self.cfg.temperature)
+        cli = OllamaClient(self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict, self.cfg.timeout_s, temperature=self.cfg.temperature, keep_alive=self.cfg.ollama_keep_alive)
         return cli.warmup_async()
 
     def _initial_session_id(self) -> str:
@@ -300,6 +297,7 @@ class UIBridge:
     def status(self): return _data.status(self)
     def run_index(self, path_arg: str = ''): return _data.run_index(self, path_arg)
     def get_system_health(self): return _data.get_system_health(self)
+    def unload_model(self, model: str | None = None): return _data.unload_model(self, model)
     def kb_roots_payload(self): return _data.kb_roots_payload(self)
     def update_kb_roots(self, body: dict[str, Any]): return _data.update_kb_roots(self, body)
     def kb_search(self, query: str, limit: int = 6): return _data.kb_search(self, query, limit)
@@ -319,7 +317,7 @@ class UIBridge:
     # --- Chat pipeline ---
     def _kb_hits(self, text: str, reg: Any): return _chat._kb_hits(self, text, reg)
     def _runtime(self, memory: MemoryStore): return _chat._runtime(self, memory)
-    def _stream_buffered(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, on_stream_tok: Callable[[str], None] | None = None, on_expr: Callable[[str], None] | None = None, on_inline_expr: Callable[[str], None] | None = None, defer_emit: bool = False, repeat_penalty: float | None = 1.14, num_predict: int | None = None, temperature: float | None = None): return _chat._stream_buffered(self, client, msgs, think, emit, on_stream_tok, on_expr, on_inline_expr, defer_emit, repeat_penalty, num_predict, temperature)
+    def _stream_buffered(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, on_stream_tok: Callable[[str], None] | None = None, on_expr: Callable[[str], None] | None = None, on_inline_expr: Callable[[str], None] | None = None, defer_emit: bool = False, repeat_penalty: float | None = 1.14, num_predict: int | None = None, temperature: float | None = None, tools: list[dict[str, Any]] | None = None): return _chat._stream_buffered(self, client, msgs, think, emit, on_stream_tok, on_expr, on_inline_expr, defer_emit, repeat_penalty, num_predict, temperature, tools)
     def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str): return _chat._emit_expression_event(self, emit, entity_id, expr_name)
     def _apply_envelope_meta(self, meta: dict[str, Any], emit: EmitFn, ent_id: str): return _chat._apply_envelope_meta(self, meta, emit, ent_id)
     def _stream_envelope_turn(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, ent_id: str, *, defer_tokens_if_speak: bool = False, on_stream_tok: Callable[[str], None] | None = None): return _chat._stream_envelope_turn(self, client, msgs, think, emit, ent_id, defer_tokens_if_speak=defer_tokens_if_speak, on_stream_tok=on_stream_tok)
@@ -354,216 +352,30 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, _fmt: str, *_args: Any) -> None: pass
     def _send(self, code: int, ctype: str, body: bytes) -> None:
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(body))); self.end_headers()
-        if not getattr(self, "_is_head", False):
-            self.wfile.write(body)
+        if not getattr(self, "_is_head", False): self.wfile.write(body)
     def _json(self, code: int, data: dict[str, Any]) -> None: self._send(code, "application/json", json.dumps(data).encode("utf-8"))
     def _tok_ok(self) -> bool: got = self.headers.get("X-Companion-Token") or ""; return bool(got) and secrets.compare_digest(got, self.server.bridge.token)  # type: ignore[attr-defined]
+    def _sse_headers(self) -> Callable[[str, dict[str, Any]], None]:
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8"); self.send_header("Cache-Control", "no-cache"); self.send_header("X-Accel-Buffering", "no"); self.end_headers()
+        def _emit(event: str, data: dict[str, Any]) -> None:
+            try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
+            except OSError: pass
+        return _emit
     def do_HEAD(self) -> None:
         self._is_head = True
         try: self.do_GET()
         finally: self._is_head = False
     def do_GET(self) -> None:
-        path, bridge = unquote(urlparse(self.path).path), self.server.bridge  # type: ignore[attr-defined]
-        if path == "/": self._send(200, _MIME[".html"], (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(_TOKEN_TAG, bridge.token).encode("utf-8")); return
-        if path == "/api/capabilities": self._json(200, bridge.get_capabilities()); return
-        if path == "/api/status": self._json(200, bridge.status()); return
-        if path == "/api/system/health": self._json(200, bridge.get_system_health()); return
-        if path == "/api/kb/roots": self._json(200, bridge.kb_roots_payload()); return
-        if path == "/api/kb/search":
-            qs = parse_qs(urlparse(self.path).query)
-            try: lim = int((qs.get("limit") or ["6"])[0])
-            except ValueError: lim = 6
-            self._json(200, bridge.kb_search((qs.get("q") or [""])[0], limit=lim)); return
-        if path == "/api/audit":
-            qs = parse_qs(urlparse(self.path).query)
-            try: lim = int((qs.get("limit") or ["20"])[0])
-            except ValueError: lim = 20
-            self._json(200, bridge.get_audit(limit=lim)); return
-        if path == "/api/permissions": self._json(200, bridge.get_permissions()); return
-        if path == "/api/tools/custom": self._json(200, bridge.get_custom_tools()); return
-        if path == "/api/jobs":
-            qs = parse_qs(urlparse(self.path).query)
-            try: lim = int((qs.get("limit") or ["20"])[0])
-            except ValueError: lim = 20
-            self._json(200, bridge.list_jobs(limit=lim)); return
-        if path == "/api/history": self._json(200, bridge.get_history()); return
-        if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
-        if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
-        if path == "/api/life": self._json(200, bridge.life_snapshot()); return
-        if path == "/api/world" or path == "/api/worlds": self._json(200, bridge.world_payload()); return
-        if path == "/api/entities": self._json(200, bridge.entities_payload()); return
-        if path.startswith("/api/entities/") and "/animations" in path:
-            raw_path = urlparse(self.path).path
-            if "%2f" in raw_path.lower() or "%5c" in raw_path.lower() or "%2e%2e" in raw_path.lower():
-                self._json(400, {"error": "Invalid animation path."}); return
-            rest = path[len("/api/entities/"):]
-            parts = [p for p in rest.split("/") if p != ""]
-            if len(parts) == 2 and parts[1] == "animations":
-                try: anims = bridge.life.entities.list_animations(parts[0])
-                except ValueError: self._json(400, {"error": "Invalid entity id."}); return
-                self._json(200, {"animations": anims}); return
-            if len(parts) == 3 and parts[1] == "animations":
-                try: af = bridge.life.entities.animation_file(parts[0], parts[2])
-                except ValueError: self._json(400, {"error": "Invalid animation path."}); return
-                if af is None: self._json(404, {"error": "Animation not found."}); return
-                self._send(200, "model/gltf-binary", af.read_bytes()); return
-            self._json(400, {"error": "Invalid animation path."}); return
-        if path.startswith("/api/entities/") and path.endswith("/avatar"):
-            raw_slug = path[len("/api/entities/"):-len("/avatar")].strip("/")
-            if "%2f" in self.path.lower() or "%5c" in self.path.lower() or "%2e%2e" in self.path.lower() or ".." in raw_slug or "/" in raw_slug or "\\" in raw_slug:
-                self._json(400, {"error": "Invalid entity id."}); return
-            try: av = bridge.life.entities.avatar_file(raw_slug, prefer_vrm=True)
-            except ValueError: self._json(400, {"error": "Invalid entity id."}); return
-            if av is None: self._json(404, {"error": "No avatar."}); return
-            self._send(200, _MIME.get(av.suffix.lower(), "application/octet-stream"), av.read_bytes()); return
-        if path.startswith("/api/entities/") and path.endswith("/expressions"):
-            raw_slug = path[len("/api/entities/"):-len("/expressions")].strip("/")
-            if "%2f" in self.path.lower() or "%5c" in self.path.lower() or "%2e%2e" in self.path.lower() or ".." in raw_slug or "/" in raw_slug or "\\" in raw_slug:
-                self._json(400, {"error": "Invalid entity id."}); return
-            try: ef = bridge.life.entities.expressions_file(raw_slug)
-            except ValueError: self._json(400, {"error": "Invalid entity id."}); return
-            if ef is None: self._json(404, {"error": "No expressions."}); return
-            self._send(200, "application/json", ef.read_bytes()); return
-        if path == "/api/fillers": self._json(200, {"fillers": bridge.list_fillers()}); return
-        if path == "/api/feedback/exemplars": self._json(200, {"exemplars": bridge.list_style_exemplars()}); return
-        if path == "/api/apps": self._json(200, {"apps": bridge.list_apps()}); return
-        if path == "/api/settings": self._json(200, bridge.get_settings()); return
-        if path == "/api/learning": self._json(200, bridge.get_learning()); return
-        if path == "/api/scenes": self._json(200, {"scenes": bridge.list_scenes()}); return
-        if path.startswith("/api/scenes/"):
-            raw_path = urlparse(self.path).path
-            raw_rest = raw_path[len("/api/scenes/"):]
-            if "%2f" in raw_rest.lower() or "%5c" in raw_rest.lower() or "%2e%2e" in raw_rest.lower():
-                self._json(400, {"error": "Invalid scene filename."}); return
-            decoded = unquote(raw_rest)
-            parts = decoded.split("/")
-            if len(parts) == 2 and parts[1] == "model":
-                try: glb = bridge.life.scene_glb_file(parts[0])
-                except ValueError: self._json(400, {"error": "Invalid scene id."}); return
-                if glb is None: self._json(404, {"error": "Scene model not found."}); return
-                self._send(200, "model/gltf-binary", glb.read_bytes()); return
-            if len(parts) == 1:
-                code, sc = bridge.scene_file(parts[0])
-            elif len(parts) == 2:
-                code, sc = bridge.scene_place_file(parts[0], parts[1])
-            else:
-                self._json(400, {"error": "Invalid scene path."}); return
-            if code != 200 or sc is None:
-                self._json(code, {"error": "Invalid scene filename." if code == 400 else "Scene not found."}); return
-            self._send(200, _MIME.get(sc.suffix.lower(), "application/octet-stream"), sc.read_bytes()); return
-        if path == "/api/avatar":
-            av = bridge.avatar_file()
-            if av is None: self._json(404, {"error": "No avatar found."}); return
-            self._send(200, _MIME.get(av.suffix.lower(), "application/octet-stream"), av.read_bytes()); return
-        if path.startswith("/static/"):
-            rel = path[len("/static/"):]
-            if "\x00" in rel or "\\" in rel or ".." in Path(rel).parts or rel.startswith("/"): self._json(403, {"error": "Forbidden."}); return
-            target = (STATIC_DIR / rel).resolve()
-            if not target.is_relative_to(STATIC_DIR.resolve()): self._json(403, {"error": "Forbidden."}); return
-            if not target.is_file(): self._json(404, {"error": "Not found."}); return
-            self._send(200, _MIME.get(target.suffix.lower(), "application/octet-stream"), target.read_bytes()); return
-        self._json(404, {"error": "Not found."})
+        _routes.dispatch_get(self, urlparse(self.path), self.server.bridge, static_dir=STATIC_DIR)  # type: ignore[attr-defined]
     def do_POST(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
         path, bridge, n = urlparse(self.path).path, self.server.bridge, int(self.headers.get("Content-Length") or "0")  # type: ignore[attr-defined]
         try: body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
-        if path == "/api/confirm":
-            raw_dec = body["decision"] if isinstance(body.get("decision"), str) and body.get("decision").strip() else bool(body.get("approved"))
-            ok = bridge.resolve_confirm(str(body.get("id") or ""), raw_dec)
-            self._json(200 if ok else 404, {"ok": ok}); return
-        if path == "/api/permissions/revoke": c, d = bridge.revoke_permission(str(body.get("tool") or "")); self._json(c, d); return
-        if path == "/api/jobs": c, d = bridge.submit_job(str(body.get("kind") or "")); self._json(c, d); return
-        if path == "/api/world/place": c, d = bridge.set_world_place(str(body.get("place") or ""), body.get("anchor")); self._json(c, d); return
-        if path == "/api/worlds/mode": c, d = bridge.set_world_mode(str(body.get("place") or ""), str(body.get("render_mode") or body.get("mode") or "")); self._json(c, d); return
-        if path == "/api/worlds/view3d": c, d = bridge.set_world_view_3d(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/world/interact": c, d = bridge.interact_world(str(body.get("anchor") or "")); self._json(c, d); return
-        if path == "/api/world/anchors": c, d = bridge.save_world_anchor(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/world/hide": c, d = bridge.hide_world_place(str(body.get("place") or "")); self._json(c, d); return
-        if path == "/api/world/restore": c, d = bridge.restore_world_places(); self._json(c, d); return
-        if path == "/api/world/scan": c, d = bridge.scan_world_place(str(body.get("place") or ""), force=bool(body.get("force", True))); self._json(c, d); return
-        if path == "/api/entities/summon": c, d = bridge.summon_world_entity(str(body.get("entity_id") or body.get("entity") or ""), str(body.get("mode") or "switch")); self._json(c, d); return
-        if path == "/api/entities/dismiss": c, d = bridge.dismiss_world_entity(str(body.get("entity_id") or body.get("entity") or "")); self._json(c, d); return
-        if path == "/api/apps/permission": c, d = bridge.set_app_permission(str(body.get("app") or ""), str(body.get("permission") or "")); self._json(c, d); return
-        if path == "/api/apps/add": c, d = bridge.add_custom_app(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/settings": c, d = bridge.update_settings(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/session/new": self._json(200, bridge.new_session()); return
-        if path == "/api/feedback": c, d = bridge.save_style_feedback(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/learn/reflect": self._json(200, bridge.reflect_current_session()); return
-        if path == "/api/memories":
-            cat, content = str(body.get("category") or "").strip(), str(body.get("content") or "").strip()
-            if not cat or not content: self._json(400, {"error": "Category and content are required."}); return
-            self._json(200, bridge.save_memory(cat, content)); return
-        if path == "/api/index": self._json(200, bridge.run_index(str(body.get("path") or "").strip())); return
-        if path == "/api/kb/roots": c, d = bridge.update_kb_roots(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/voice/start": c, d = bridge.voice_start(str(body.get("lang") or body.get("language") or "auto").lower()); self._json(c, d); return
-        if path == "/api/voice/interrupt": self._json(200, bridge.interrupt_speaking()); return
-        if path == "/api/voice/cancel": self._json(200, bridge.cancel_active_turn()); return
-        if path == "/api/voice/stop":
-            rec = bridge.take_recording()
-            if rec is None: self._json(409, {"error": "Not currently recording."}); return
-            v_lang = _norm_req_lang(body.get("lang") or body.get("language"), default=rec[2])
-            self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8"); self.send_header("Cache-Control", "no-cache"); self.send_header("X-Accel-Buffering", "no"); self.end_headers()
-            def emit_v(event: str, data: dict[str, Any]) -> None:
-                try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
-                except OSError: pass
-            bridge.stream_voice_stop(rec[0], rec[1], v_lang, emit_v); return
-        if path == "/api/vision/ask": c, d = bridge.vision_ask(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/hybrid/preview": c, d = bridge.hybrid_preview(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/handoff/pack": c, d = bridge.build_handoff_pack(body if isinstance(body, dict) else {}); self._json(c, d); return
-        if path == "/api/chat":
-            msg = str(body.get("message") or "").strip()
-            if not msg: self._json(400, {"error": "Empty message."}); return
-            rm = str(body.get("route_mode") or "local").strip().lower()
-            approved = body.get("approved_preview") is True
-            raw_sm = body.get("study_mode")
-            if raw_sm is not None:
-                sm_clean = str(raw_sm).strip().lower()
-                if sm_clean not in _chat.STUDY_MODES:
-                    self._json(400, {"ok": False, "error": "Invalid study_mode. Use 'off', 'explore', 'quiz', or 'debug'."}); return
-            else:
-                sm_clean = None
-            if rm not in {"local", "cloud"}: self._json(400, {"ok": False, "error": "Invalid route_mode. Use 'local' or 'cloud'."}); return
-            if rm == "cloud" and not approved: self._json(400, {"ok": False, "error": "Cloud route requires explicit approved_preview: true."}); return
-            if rm == "cloud" and not bridge.cloud_ready()[0]: self._json(400, {"ok": False, "error": bridge.cloud_ready()[1]}); return
-            self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8"); self.send_header("Cache-Control", "no-cache"); self.send_header("X-Accel-Buffering", "no"); self.end_headers()
-            def emit(event: str, data: dict[str, Any]) -> None:
-                try: self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")); self.wfile.flush()
-                except OSError: pass
-            bridge.run_chat(msg, str(body.get("think_mode") or "auto"), emit, lang=_norm_req_lang(body.get("lang") or body.get("language"), default="auto"), speak=bool(body.get("speak", False)), route_mode=rm, approved_preview=approved, study_mode=sm_clean); return
-        self._json(404, {"error": "Not found."})
+        _routes.dispatch_post(self, path, body, bridge, _norm_req_lang, _chat.STUDY_MODES)
     def do_DELETE(self) -> None:
         if not self._tok_ok(): self._json(403, {"error": "Invalid X-Companion-Token."}); return
-        path, bridge = unquote(urlparse(self.path).path), self.server.bridge  # type: ignore[attr-defined]
-        if path.startswith("/api/memories/"):
-            raw_id = path[len("/api/memories/"):].strip()
-            try: mem_id = int(raw_id)
-            except ValueError: self._json(400, {"error": "Memory id must be an integer."}); return
-            self._json(200, bridge.delete_memory(mem_id)); return
-        if path.startswith("/api/learning/lessons/"):
-            raw_id = path[len("/api/learning/lessons/"):].strip()
-            try: lid = int(raw_id)
-            except ValueError: self._json(400, {"error": "Lesson id must be an integer."}); return
-            self._json(200, bridge.delete_lesson(lid)); return
-        if path.startswith("/api/fillers/"):
-            raw_id = path[len("/api/fillers/"):].strip()
-            try: fid = int(raw_id)
-            except ValueError: self._json(400, {"error": "Filler id must be an integer."}); return
-            self._json(200, bridge.delete_filler(fid)); return
-        if path.startswith("/api/feedback/exemplars/"):
-            raw_id = path[len("/api/feedback/exemplars/"):].strip()
-            try: ex_id = int(raw_id)
-            except ValueError: self._json(400, {"error": "Exemplar id must be an integer."}); return
-            self._json(200, bridge.delete_style_exemplar(ex_id)); return
-        if path.startswith("/api/world/anchors/"):
-            raw_rest = urlparse(self.path).path[len("/api/world/anchors/"):]
-            if "%2f" in raw_rest.lower() or "%5c" in raw_rest.lower() or "%2e%2e" in raw_rest.lower():
-                self._json(400, {"ok": False, "error": "Invalid anchor path."}); return
-            parts = unquote(raw_rest).split("/")
-            if len(parts) != 2:
-                self._json(400, {"ok": False, "error": "Expected /api/world/anchors/<place>/<anchor_id>."}); return
-            c, d = bridge.delete_world_anchor(parts[0], parts[1]); self._json(c, d); return
-        self._json(404, {"error": "Not found."})
+        _routes.dispatch_delete(self, urlparse(self.path), self.server.bridge)  # type: ignore[attr-defined]
 
 def create_server(cfg: Config | None = None, host: str = "127.0.0.1", port: int | None = None, client: OllamaClient | None = None) -> CompanionHTTPServer:
     """Create loopback-only CompanionHTTPServer (default 127.0.0.1:8765)."""

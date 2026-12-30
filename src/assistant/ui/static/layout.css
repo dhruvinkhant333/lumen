@@ -242,6 +242,8 @@ button, input, textarea, select {
 .status-pill[data-state="LISTENING"], .status-pill[data-state="SPEAKING"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .status-pill[data-state="THINKING"] { color: var(--accent-2); border-color: var(--accent-2); background: rgba(165, 180, 252, 0.16); }
 .status-pill[data-state="WAITING_APPROVAL"], .status-pill[data-state="EXECUTING"] { color: var(--amber); border-color: var(--amber); background: var(--amber-soft); }
+.status-pill.clickable { cursor: pointer; }
+.status-pill.clickable:hover, .status-pill.clickable:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 
 .hud-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .hud-sep { width: 1px; height: 18px; background: var(--glass-border-soft); margin: 0 2px; }
@@ -798,10 +800,29 @@ button, input, textarea, select {
 .hint-btn { appearance: none; border-radius: 999px; font-size: 11px; font-weight: 600; padding: 2px 9px; cursor: pointer; border: 1px solid var(--glass-border-soft); background: transparent; color: var(--muted); }
 .hint-btn.save { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
-/* High-contrast Approval Card */
+/* High-contrast Top-Level Approval Overlay (above Hub 30, Modals 40, and Clean View) */
+.approval-overlay {
+  position: fixed;
+  top: 58px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px 20px 20px;
+  background: rgba(5, 8, 16, 0.44);
+  pointer-events: auto;
+}
 .approval-card {
   flex-shrink: 0; margin: 0 14px 10px; padding: 11px 13px; border-radius: 14px;
   border: 1px solid var(--amber); background: var(--glass-strong);
+}
+.approval-overlay .approval-card {
+  width: min(500px, calc(100vw - 32px));
+  margin: 0;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(245, 185, 95, 0.25);
 }
 .approval-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 7px; }
 .approval-title { font-size: 12.5px; font-weight: 700; color: var(--amber); }
@@ -991,6 +1012,26 @@ button, input, textarea, select {
 }
 .monitor-meta-k { color: var(--muted); }
 .monitor-meta-v { color: var(--text); font-weight: 600; }
+.monitor-model-row { gap: 8px; }
+.monitor-profile-row { gap: 8px; }
+.profile-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  background: rgba(125, 211, 252, 0.12);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.profile-pill.safe-mode {
+  border-color: rgba(245, 185, 95, 0.55);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.monitor-model-info { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.monitor-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.monitor-unload-btn { padding: 3px 9px; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; }
 .monitor-note {
   font-size: 11px;
   line-height: 1.38;
@@ -1120,8 +1161,9 @@ button, input, textarea, select {
   position: absolute;
   left: 0;
   bottom: calc(100% + 7px);
-  min-width: 148px;
-  padding: 5px;
+  min-width: 224px;
+  max-width: calc(var(--chat-width, 344px) - 32px);
+  padding: 6px;
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(14, 18, 28, 0.94);
@@ -1186,8 +1228,9 @@ button, input, textarea, select {
   text-transform: uppercase;
   color: rgba(255, 255, 255, 0.48);
 }
-.popover-study-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 2px 4px; }
+.popover-study-row { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 4px; }
 .popover-study-btn {
+  flex: 1 0 auto;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 7px;
@@ -1195,7 +1238,8 @@ button, input, textarea, select {
   color: rgba(255, 255, 255, 0.78);
   font-size: 10px;
   font-weight: 600;
-  padding: 4px 5px;
+  padding: 4px 8px;
+  text-align: center;
   cursor: pointer;
   white-space: nowrap;
 }

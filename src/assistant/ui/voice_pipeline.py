@@ -593,13 +593,24 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
         init_p = self._build_stt_vocab_prompt("en")
         try:
             t_stt = time.monotonic()
-            raw_tx, _det_stt_lang = transcribe_wav(
-                wav_path, model_size=self.cfg.whisper_model, language=stt_lang,
-                beam_size=self.cfg.whisper_beam_size, initial_prompt=init_p,
-                condition_on_previous_text=self.cfg.whisper_condition_on_previous_text,
-                repetition_penalty=self.cfg.whisper_repetition_penalty,
-                no_repeat_ngram_size=self.cfg.whisper_no_repeat_ngram_size,
-            )
+            hw_terms = (pre_ent.get("name") or self.cfg.persona_name, "Lumen", self.cfg.persona_user_name, *self.cfg.stt_hotwords)
+            tx_kw: dict[str, Any] = {
+                "model_size": self.cfg.whisper_model,
+                "language": stt_lang,
+                "beam_size": self.cfg.whisper_beam_size,
+                "initial_prompt": init_p,
+                "condition_on_previous_text": self.cfg.whisper_condition_on_previous_text,
+                "repetition_penalty": self.cfg.whisper_repetition_penalty,
+                "no_repeat_ngram_size": self.cfg.whisper_no_repeat_ngram_size,
+            }
+            try:
+                import inspect as _insp
+                tx_params = _insp.signature(transcribe_wav).parameters
+                if "hotwords" in tx_params or any(p.kind == _insp.Parameter.VAR_KEYWORD for p in tx_params.values()):
+                    tx_kw["hotwords"] = hw_terms
+            except (TypeError, ValueError):
+                tx_kw["hotwords"] = hw_terms
+            raw_tx, _det_stt_lang = transcribe_wav(wav_path, **tx_kw)
             cleaned = str(raw_tx or "").strip()
             stt_ms = int((time.monotonic() - t_stt) * 1000)
             print(f'[STT] {stt_ms}ms text="{cleaned}"', flush=True)
@@ -793,8 +804,10 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
             )
             turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
+            dyn_tail_v = dynamic_sys_v.strip()
+            trailing_sys_v = f"{dyn_tail_v}\n\n{turn_rule_v}" if dyn_tail_v else turn_rule_v
             prompt_history_v = _dedup_history_for_prompt(history)
-            msgs = [{"role": "system", "content": static_sys_v + dynamic_sys_v}, *prompt_history_v, {"role": "system", "content": turn_rule_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
+            msgs = [{"role": "system", "content": static_sys_v}, *prompt_history_v, {"role": "system", "content": trailing_sys_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
             v_pipe: Any = None
             v_pipe_audio_sent = False
             v_ttft_ms = -1.0

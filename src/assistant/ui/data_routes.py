@@ -200,6 +200,7 @@ def _consolidate_async(self, session_id: str) -> None:
             cli = self._client_override or OllamaClient(
                 self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
                 self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+                keep_alive=self.cfg.ollama_keep_alive,
             )
             consolidate_session(mem, cli, session_id, entity_id=ent["id"], entity_kind=ent["kind"], on_filler_learned=self._on_filler_learned)
         except Exception as exc:
@@ -230,6 +231,7 @@ def reflect_current_session(self) -> dict[str, Any]:
         cli = self._client_override or OllamaClient(
             self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
             self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+            keep_alive=self.cfg.ollama_keep_alive,
         )
         return consolidate_session(memory, cli, sid, entity_id=ent["id"], entity_kind=ent["kind"], on_filler_learned=self._on_filler_learned)
     finally:
@@ -368,6 +370,7 @@ def _maybe_auto_scan_new_places(self, payload: dict[str, Any]) -> None:
             cli = self._client_override or OllamaClient(
                 self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
                 self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+                keep_alive=self.cfg.ollama_keep_alive,
             )
             try:
                 scan_scene_image(img_path, place_key, cli, force=False)
@@ -425,6 +428,7 @@ def scan_world_place(self, place: str, force: bool = True) -> tuple[int, dict[st
     cli = self._client_override or OllamaClient(
         self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
         self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+        keep_alive=self.cfg.ollama_keep_alive,
     )
     scan_res = scan_scene_image(bg, raw_p.lower(), cli, force=bool(force))
     return 200, {"ok": scan_res.get("status") == "ok", "scan": scan_res, **self.world_payload()}
@@ -767,18 +771,86 @@ def run_index(self, path_arg: str = "") -> dict[str, Any]:
 _HEALTH_CACHE_TTL_S = 5.0
 
 
+def _snapshot_from_health(data: dict[str, Any]) -> Any:
+    from assistant.hardware import HardwareSnapshot, _read_meminfo
+    gpu = data.get("gpu") or {}
+    ram = data.get("ram") or {}
+    mem_total, mem_avail = _read_meminfo()
+    ram_total = ram.get("total_mb") if isinstance(ram.get("total_mb"), int) else mem_total
+    ram_used = ram.get("used_mb") if isinstance(ram.get("used_mb"), int) else None
+    if ram_total is not None and ram_used is not None and mem_avail is None:
+        mem_avail = max(0, ram_total - ram_used)
+    return HardwareSnapshot(
+        cpu_cores=os.cpu_count() or 1,
+        ram_total_mib=ram_total,
+        ram_available_mib=mem_avail,
+        gpu_detected=bool(gpu.get("available")),
+        gpu_name=gpu.get("name"),
+        vram_total_mib=gpu.get("vram_total_mib"),
+        vram_used_mib=gpu.get("vram_used_mib"),
+        vram_free_mib=gpu.get("vram_free_mb"),
+        pstate=gpu.get("pstate"),
+        mem_clock_mhz=gpu.get("mem_clk_mhz"),
+        gpu_temp_c=gpu.get("temp_c"),
+        throttle_reasons=tuple(gpu.get("throttle_reasons") or ()),
+        ac_online=gpu.get("ac_online"),
+        platform_profile=gpu.get("platform_profile"),
+    )
+
+
 def get_system_health(self) -> dict[str, Any]:
-    """Return structured RAM/disk/GPU health cached for 5 seconds per bridge."""
+    """Return structured RAM/disk/GPU, Ollama status, and hysteresis-stabilized hardware profile (5s cache)."""
     from assistant.actions.tools import get_system_health as _collect_health
+    from assistant.hardware import ProfileHysteresis, own_vram_mib_from_ps, resolve_hardware_profile
     now = time.monotonic()
     with self.lock:
         cached = getattr(self, "_health_cache", None)
         if cached is not None and (now - cached[0]) < _HEALTH_CACHE_TTL_S:
             return copy.deepcopy(cached[1])
     data = _collect_health(self.cfg)
+    ov = getattr(self, "_client_override", None)
+    cli = ov if (ov is not None and hasattr(ov, "ps")) else OllamaClient(
+        self.cfg.endpoint, self.cfg.model, keep_alive=self.cfg.ollama_keep_alive,
+    )
+    ps_info = cli.ps(timeout_s=1.0)
+    data["ollama"] = {
+        "ollama_online": bool(ps_info.get("online")),
+        "loaded": bool(ps_info.get("loaded")),
+        "models": list(ps_info.get("models") or []),
+        "keep_alive": self.cfg.ollama_keep_alive,
+        "error": ps_info.get("error"),
+    }
+    own_vram = own_vram_mib_from_ps(ps_info)
+    raw_prof = resolve_hardware_profile(
+        _snapshot_from_health(data),
+        override=self.cfg.hardware_profile_override,
+        safe_mode=self.cfg.hardware_safe_mode,
+        reserve_mib=self.cfg.hardware_vram_reserve_mib,
+        own_vram_mib=own_vram,
+    )
     with self.lock:
+        hyst = getattr(self, "_hw_hysteresis", None)
+        if hyst is None:
+            hyst = ProfileHysteresis(cooldown_s=60.0)
+            self._hw_hysteresis = hyst
+        data["hardware_profile"] = hyst.update(raw_prof, now=now, own_vram_mib=own_vram)
         self._health_cache = (now, data)
     return copy.deepcopy(data)
+
+
+def unload_model(self, model: str | None = None) -> tuple[int, dict[str, Any]]:
+    """Unload the active (or specified) local Ollama model via keep_alive=0."""
+    target = str(model or self.cfg.model).strip() or self.cfg.model
+    ov = getattr(self, "_client_override", None)
+    cli = ov if (ov is not None and hasattr(ov, "unload")) else OllamaClient(
+        self.cfg.endpoint, self.cfg.model, keep_alive=self.cfg.ollama_keep_alive,
+    )
+    res = cli.unload(model=target)
+    with self.lock:
+        self._health_cache = None
+    if not res.ok:
+        return 503, {"ok": False, "model": target, "error": res.error or "Unload failed."}
+    return 200, {"ok": True, "unloaded": target, "keep_alive": self.cfg.ollama_keep_alive}
 
 
 def _persist_knowledge_roots(self, extra_roots: list[str]) -> None:
@@ -1112,6 +1184,7 @@ def vision_ask(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     client = self._client_override or OllamaClient(
         self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx, self.cfg.num_predict,
         self.cfg.timeout_s, temperature=self.cfg.temperature,
+        keep_alive=self.cfg.ollama_keep_alive,
     )
     self.set_state("EXECUTING")
     try:

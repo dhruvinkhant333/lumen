@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import os
 import re
 import shutil
@@ -13,10 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from assistant.knowledge.semantic import (
+    CHUNKING_VERSION,
     DEFAULT_BATCH_SIZE,
     DEFAULT_RRF_K,
     DEFAULT_SEMANTIC_MODEL,
     DEFAULT_SIM_FLOOR,
+    DISTANCE_METRIC,
     EmbedFn,
     cosine_scores,
     embed_texts,
@@ -36,7 +39,7 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
 _CAMEL_RE_1 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_RE_2 = re.compile(r"([a-z0-9])([A-Z])")
-_SCHEMA_VERSION = "2"
+_SCHEMA_VERSION = "3"
 _STOPWORDS = frozenset({
     "the", "is", "are", "in", "on", "of", "to", "for", "how",
     "does", "do", "my", "this", "that", "what", "why", "where", "project",
@@ -88,9 +91,31 @@ _SCHEMA_VECTORS = (
     "CREATE TABLE IF NOT EXISTS knowledge_vectors ("
     "entry_key TEXT PRIMARY KEY, path TEXT NOT NULL, line_start INTEGER NOT NULL, "
     "line_end INTEGER NOT NULL, symbol TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chunk', "
-    "snippet TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL);"
+    "snippet TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL, "
+    "content_hash TEXT NOT NULL DEFAULT '', embedding_model TEXT NOT NULL DEFAULT '');"
     "CREATE INDEX IF NOT EXISTS idx_kv_path ON knowledge_vectors(path);"
 )
+
+
+def _chunk_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _migrate_vectors_table(conn: sqlite3.Connection) -> None:
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(knowledge_vectors)")}
+    if not cols:
+        return
+    if "content_hash" not in cols:
+        conn.execute("ALTER TABLE knowledge_vectors ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
+    if "embedding_model" not in cols:
+        conn.execute("ALTER TABLE knowledge_vectors ADD COLUMN embedding_model TEXT NOT NULL DEFAULT ''")
+
+
+def _get_meta(conn: sqlite3.Connection) -> dict[str, str]:
+    try:
+        return {str(r[0]): str(r[1]) for r in conn.execute("SELECT key, value FROM meta")}
+    except sqlite3.Error:
+        return {}
 
 def _split_identifiers(text: str) -> str:
     """Expand snake_case and camelCase identifiers into space-separated words."""
@@ -238,13 +263,15 @@ class KnowledgeIndex:
         conn.execute("PRAGMA busy_timeout=5000")
         has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
         ver = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() if has_meta else None
-        if ver is None or ver["value"] != _SCHEMA_VERSION:
+        ver_str = str(ver["value"]) if ver is not None else ""
+        if ver_str not in {"2", _SCHEMA_VERSION}:
             conn.executescript(
                 "DROP TRIGGER IF EXISTS entries_ai; DROP TRIGGER IF EXISTS entries_ad; DROP TRIGGER IF EXISTS entries_au;"
                 "DROP TABLE IF EXISTS entries_fts; DROP TABLE IF EXISTS entries; DROP TABLE IF EXISTS files;"
             )
         conn.executescript(_SCHEMA)
         conn.executescript(_SCHEMA_VECTORS)
+        _migrate_vectors_table(conn)
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (_SCHEMA_VERSION,))
         conn.commit()
         self._conn = conn
@@ -259,6 +286,60 @@ class KnowledgeIndex:
     def pdf_supported() -> bool:
         return pdf_supported()
 
+    def _index_single_file(
+        self,
+        conn: sqlite3.Connection,
+        raw_file: Path,
+        base: Path,
+        *,
+        is_extra: bool,
+        existing: dict[str, tuple[int, int]],
+        has_pdf: bool,
+    ) -> tuple[str | None, bool]:
+        """Validate and incrementally index one file. Returns (key_if_seen, was_indexed)."""
+        resolved = _within(raw_file, self.roots)
+        if resolved is None or _is_blocked(raw_file) or _is_blocked(resolved):
+            return None, False
+        ext = resolved.suffix.lower()
+        if ext not in _ALLOWED_EXTS or (ext == ".pdf" and not has_pdf):
+            return None, False
+        max_bytes = _MAX_PDF_BYTES if ext == ".pdf" else _MAX_BYTES
+        try:
+            st = resolved.stat()
+            if not resolved.is_file() or st.st_size > max_bytes:
+                return None, False
+        except OSError:
+            return None, False
+        rel = _rel(resolved, base)
+        key = f"{base.name}:{rel}" if is_extra else rel
+        if existing.get(key) == (st.st_mtime_ns, st.st_size):
+            return key, False
+        if ext == ".pdf":
+            text = _extract_pdf_text(resolved)
+            if not text:
+                return None, False
+            items = _extract_chunks(text)
+        else:
+            try:
+                text = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return None, False
+            if "\x00" in text:
+                return None, False
+            items = _extract_py(text) if ext == ".py" else (_extract_md(text) if ext == ".md" else _extract_chunks(text))
+        conn.execute("DELETE FROM entries WHERE path = ?", (key,))
+        conn.executemany(
+            "INSERT INTO entries(path, symbol, kind, line_start, line_end, summary, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(key, i["symbol"], i["kind"], i["line_start"], i["line_end"], i["summary"], _split_identifiers(f"{key} {i['symbol']} {i['summary']}")) for i in items],
+        )
+        self._index_vectors(conn, key, items)
+        conn.execute(
+            "INSERT INTO files(path, root, mtime_ns, size) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size",
+            (key, str(base), st.st_mtime_ns, st.st_size),
+        )
+        return key, True
+
     def index_path(self, target: str | Path | None = None) -> dict[str, int]:
         raw = self.roots[0] if target is None else Path(target).expanduser()
         raw = raw if raw.is_absolute() else self.roots[0] / raw
@@ -272,53 +353,35 @@ class KnowledgeIndex:
         is_extra = base != self.roots[0]
         existing = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files WHERE root = ?", (str(base),))}
         has_pdf = pdf_supported()
+
+        # Single-file path: update only this file without walking or pruning sibling entries.
+        if scan_root.is_file():
+            key, was_indexed = self._index_single_file(
+                conn, scan_root, base, is_extra=is_extra, existing=existing, has_pdf=has_pdf
+            )
+            conn.commit()
+            return {
+                "indexed": 1 if was_indexed else 0,
+                "skipped": 1 if (key is not None and not was_indexed) else 0,
+                "removed": 0,
+                "entries": int(conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]),
+            }
+
         seen, indexed, skipped = set(), 0, 0
         for dirpath, dirnames, filenames in os.walk(scan_root, followlinks=False):
             cur = Path(dirpath)
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not is_sensitive_path(cur / d) and _within(cur / d, self.roots) is not None)
             for name in sorted(filenames):
-                raw_file = cur / name
-                resolved = _within(raw_file, self.roots)
-                if resolved is None or _is_blocked(raw_file) or _is_blocked(resolved):
-                    continue
-                ext = resolved.suffix.lower()
-                if ext not in _ALLOWED_EXTS or (ext == ".pdf" and not has_pdf):
-                    continue
-                max_bytes = _MAX_PDF_BYTES if ext == ".pdf" else _MAX_BYTES
-                try:
-                    st = resolved.stat()
-                    if not resolved.is_file() or st.st_size > max_bytes:
-                        continue
-                except OSError:
-                    continue
-                rel = _rel(resolved, base)
-                key = f"{base.name}:{rel}" if is_extra else rel
-                seen.add(key)
-                if existing.get(key) == (st.st_mtime_ns, st.st_size):
-                    skipped += 1; continue
-                if ext == ".pdf":
-                    text = _extract_pdf_text(resolved)
-                    if not text:
-                        seen.discard(key)
-                        continue
-                    items = _extract_chunks(text)
-                else:
-                    try:
-                        text = resolved.read_text(encoding="utf-8")
-                    except (OSError, UnicodeDecodeError):
-                        continue
-                    if "\x00" in text:
-                        continue
-                    items = _extract_py(text) if ext == ".py" else (_extract_md(text) if ext == ".md" else _extract_chunks(text))
-                conn.execute("DELETE FROM entries WHERE path = ?", (key,))
-                conn.execute("DELETE FROM knowledge_vectors WHERE path = ?", (key,))
-                conn.executemany(
-                    "INSERT INTO entries(path, symbol, kind, line_start, line_end, summary, search_text) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [(key, i["symbol"], i["kind"], i["line_start"], i["line_end"], i["summary"], _split_identifiers(f"{key} {i['symbol']} {i['summary']}")) for i in items],
+                key, was_indexed = self._index_single_file(
+                    conn, cur / name, base, is_extra=is_extra, existing=existing, has_pdf=has_pdf
                 )
-                self._index_vectors(conn, key, items)
-                conn.execute("INSERT INTO files(path, root, mtime_ns, size) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size", (key, str(base), st.st_mtime_ns, st.st_size))
-                indexed += 1
+                if key is None:
+                    continue
+                seen.add(key)
+                if was_indexed:
+                    indexed += 1
+                else:
+                    skipped += 1
         prefix = _rel(scan_root, base)
         key_prefix = (f"{base.name}:{prefix}" if scan_root != base else f"{base.name}:") if is_extra else prefix
         removed = [
@@ -352,31 +415,209 @@ class KnowledgeIndex:
             "roots_indexed": roots_indexed,
         }
 
+    def _set_contract_meta(self, conn: sqlite3.Connection, dim: int) -> None:
+        conn.executemany(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            [
+                ("embedding_model", self.semantic_model),
+                ("embedding_dim", str(int(dim))),
+                ("distance_metric", DISTANCE_METRIC),
+                ("chunking_version", CHUNKING_VERSION),
+            ],
+        )
+
+    def check_vector_contract(self, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+        """Validate stored embedding contract against active runtime model/metric/chunking."""
+        c = conn or self._conn_ok()
+        vec_count = self._vector_count(c)
+        if vec_count <= 0:
+            return {"ok": True, "mismatch": False, "needs_reindex": False, "reason": "", "stored": {}}
+        meta = _get_meta(c)
+        stored_model = meta.get("embedding_model", "")
+        stored_dim_raw = meta.get("embedding_dim", "")
+        stored_metric = meta.get("distance_metric", "")
+        stored_chunk = meta.get("chunking_version", "")
+        row_models = {str(r[0]) for r in c.execute("SELECT DISTINCT embedding_model FROM knowledge_vectors")}
+        row_dims = {int(r[0]) for r in c.execute("SELECT DISTINCT dim FROM knowledge_vectors")}
+        stored_info = {
+            "embedding_model": stored_model,
+            "embedding_dim": int(stored_dim_raw) if stored_dim_raw.isdigit() else None,
+            "distance_metric": stored_metric,
+            "chunking_version": stored_chunk,
+            "row_models": sorted(row_models),
+            "row_dims": sorted(row_dims),
+        }
+
+        reason = ""
+        if not stored_model or ("" in row_models):
+            reason = "legacy unlabeled vectors missing embedding_model contract"
+        elif stored_model != self.semantic_model or row_models != {self.semantic_model}:
+            reason = f"embedding model mismatch (stored={stored_model or sorted(row_models)}, active={self.semantic_model})"
+        elif stored_chunk != CHUNKING_VERSION:
+            reason = f"chunking_version mismatch (stored={stored_chunk or 'none'}, active={CHUNKING_VERSION})"
+        elif stored_metric != DISTANCE_METRIC:
+            reason = f"distance_metric mismatch (stored={stored_metric or 'none'}, active={DISTANCE_METRIC})"
+        elif len(row_dims) != 1:
+            reason = f"inconsistent stored vector dimensions: {sorted(row_dims)}"
+        elif stored_dim_raw.isdigit() and int(stored_dim_raw) not in row_dims:
+            reason = f"embedding_dim meta mismatch (meta={stored_dim_raw}, rows={sorted(row_dims)})"
+        else:
+            expected_dim = next(iter(row_dims))
+            bad_blob = c.execute(
+                "SELECT 1 FROM knowledge_vectors WHERE length(vec) != ? LIMIT 1", (expected_dim * 4,)
+            ).fetchone()
+            if bad_blob is not None:
+                reason = f"corrupted vector blob length detected (expected {expected_dim * 4} bytes)"
+
+        mismatch = bool(reason)
+        return {
+            "ok": not mismatch,
+            "mismatch": mismatch,
+            "needs_reindex": mismatch,
+            "reason": reason,
+            "stored": stored_info,
+        }
+
     def _index_vectors(self, conn: sqlite3.Connection, key: str, items: list[dict[str, Any]]) -> None:
         if not self.semantic_enabled or not items:
+            conn.execute("DELETE FROM knowledge_vectors WHERE path = ?", (key,))
             return
-        texts = [f"{key} {i['symbol']} {i['summary']}" for i in items]
+        contract = self.check_vector_contract(conn)
+        if contract["mismatch"]:
+            # Refuse to mix vectors across incompatible contracts; keep old rows untouched until rebuild_vectors().
+            print(f"[kb-semantic] contract mismatch ({contract['reason']}); skip vector update for {key}", file=sys.stderr, flush=True)
+            return
+
+        existing_rows = {
+            str(r["entry_key"]): (str(r["content_hash"]), str(r["embedding_model"]), int(r["dim"]))
+            for r in conn.execute(
+                "SELECT entry_key, content_hash, embedding_model, dim FROM knowledge_vectors WHERE path = ?",
+                (key,),
+            )
+        }
+        desired_keys: set[str] = set()
+        to_embed: list[tuple[str, dict[str, Any], str, str]] = []
+        for i in items:
+            ek = f"{key}:{i['line_start']}-{i['line_end']}:{i['symbol']}"
+            desired_keys.add(ek)
+            embed_text = f"{key} {i['symbol']} {i['summary']}"
+            c_hash = _chunk_hash(embed_text)
+            prev = existing_rows.get(ek)
+            if prev is not None and prev[0] == c_hash and prev[1] == self.semantic_model and prev[2] > 0:
+                continue
+            to_embed.append((ek, i, embed_text, c_hash))
+
+        stale_keys = [ek for ek in existing_rows if ek not in desired_keys]
+        if stale_keys:
+            conn.executemany("DELETE FROM knowledge_vectors WHERE entry_key = ?", [(ek,) for ek in stale_keys])
+        if not to_embed:
+            return
+
         try:
-            vecs = embed_texts(texts, model_name=self.semantic_model, embedder=self._embedder, batch_size=DEFAULT_BATCH_SIZE)
+            vecs = embed_texts(
+                [t[2] for t in to_embed],
+                model_name=self.semantic_model,
+                embedder=self._embedder,
+                batch_size=DEFAULT_BATCH_SIZE,
+            )
         except Exception as exc:
             print(f"[kb-semantic] skip vectors for {key}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             return
         if not vecs:
             return
+
+        dims = {len(v) for v in vecs}
+        if len(dims) != 1 or 0 in dims:
+            print(f"[kb-semantic] skip vectors for {key}: invalid dimensions {sorted(dims)}", file=sys.stderr, flush=True)
+            return
+        new_dim = next(iter(dims))
+        stored_dim = contract["stored"].get("embedding_dim")
+        if stored_dim is not None and int(stored_dim) != new_dim:
+            print(
+                f"[kb-semantic] dim mismatch for {key} (stored={stored_dim}, got={new_dim}); run rebuild_vectors()",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+
         rows = [
             (
-                f"{key}:{i['line_start']}-{i['line_end']}:{i['symbol']}",
-                key, int(i["line_start"]), int(i["line_end"]),
+                ek, key, int(i["line_start"]), int(i["line_end"]),
                 str(i["symbol"]), str(i.get("kind") or "chunk"),
-                _compact(str(i["summary"]), 500), len(v), pack_vector(v),
+                _compact(str(i["summary"]), 500), new_dim, pack_vector(v),
+                c_hash, self.semantic_model,
             )
-            for i, v in zip(items, vecs)
+            for (ek, i, _txt, c_hash), v in zip(to_embed, vecs)
         ]
         conn.executemany(
-            "INSERT OR REPLACE INTO knowledge_vectors(entry_key, path, line_start, line_end, symbol, kind, snippet, dim, vec) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO knowledge_vectors("
+            "entry_key, path, line_start, line_end, symbol, kind, snippet, dim, vec, content_hash, embedding_model"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
+        self._set_contract_meta(conn, new_dim)
+
+    def rebuild_vectors(self) -> dict[str, Any]:
+        """Atomically rebuild all knowledge_vectors under the active embedding contract."""
+        if not self.semantic_enabled:
+            return {"ok": False, "rebuilt": 0, "reason": "semantic search disabled"}
+        conn = self._conn_ok()
+        entries = conn.execute(
+            "SELECT path, symbol, kind, line_start, line_end, summary FROM entries ORDER BY path, line_start, id"
+        ).fetchall()
+        if not entries:
+            with conn:
+                conn.execute("DELETE FROM knowledge_vectors")
+                conn.executemany(
+                    "DELETE FROM meta WHERE key IN ('embedding_model', 'embedding_dim', 'distance_metric', 'chunking_version')"
+                )
+            return {"ok": True, "rebuilt": 0, "model": self.semantic_model, "dim": None}
+
+        payloads = [
+            (
+                f"{r['path']}:{r['line_start']}-{r['line_end']}:{r['symbol']}",
+                str(r["path"]), int(r["line_start"]), int(r["line_end"]),
+                str(r["symbol"]), str(r["kind"] or "chunk"),
+                str(r["summary"]), f"{r['path']} {r['symbol']} {r['summary']}",
+            )
+            for r in entries
+        ]
+        vecs = embed_texts(
+            [p[7] for p in payloads],
+            model_name=self.semantic_model,
+            embedder=self._embedder,
+            batch_size=DEFAULT_BATCH_SIZE,
+        )
+        if not vecs or len(vecs) != len(payloads):
+            return {"ok": False, "rebuilt": 0, "reason": "embedder unavailable or returned incomplete vectors"}
+        dims = {len(v) for v in vecs}
+        if len(dims) != 1 or 0 in dims:
+            raise ValueError(f"Incompatible vector dimensions during rebuild: {sorted(dims)}")
+        new_dim = next(iter(dims))
+        rows = [
+            (
+                p[0], p[1], p[2], p[3], p[4], p[5],
+                _compact(p[6], 500), new_dim, pack_vector(v),
+                _chunk_hash(p[7]), self.semantic_model,
+            )
+            for p, v in zip(payloads, vecs)
+        ]
+        # Single atomic transaction: any failure leaves prior knowledge_vectors & meta intact.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute("DELETE FROM knowledge_vectors")
+            conn.executemany(
+                "INSERT INTO knowledge_vectors("
+                "entry_key, path, line_start, line_end, symbol, kind, snippet, dim, vec, content_hash, embedding_model"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            self._set_contract_meta(conn, new_dim)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return {"ok": True, "rebuilt": len(rows), "model": self.semantic_model, "dim": new_dim}
 
     def _vector_count(self, conn: sqlite3.Connection) -> int:
         try:
@@ -385,12 +626,20 @@ class KnowledgeIndex:
             return 0
 
     def semantic_info(self) -> dict[str, Any]:
-        """Return semantic search status including stored vector_count."""
+        """Return semantic search status including vector_count and embedding contract health."""
         if self._embedder is not None:
             info = {"enabled": self.semantic_enabled, "available": self.semantic_enabled, "backend": "custom" if self.semantic_enabled else "fts5", "model": self.semantic_model, "reason": "injected embedder" if self.semantic_enabled else "disabled by config"}
         else:
             info = semantic_status(enabled=self.semantic_enabled, model_name=self.semantic_model)
-        info["vector_count"] = self._vector_count(self._conn_ok())
+        conn = self._conn_ok()
+        info["vector_count"] = self._vector_count(conn)
+        contract = self.check_vector_contract(conn)
+        info["contract_mismatch"] = bool(contract["mismatch"])
+        info["needs_reindex"] = bool(contract["needs_reindex"])
+        info["mismatch_reason"] = str(contract["reason"])
+        info["chunking_version"] = CHUNKING_VERSION
+        info["distance_metric"] = DISTANCE_METRIC
+        info["embedding_dim"] = contract["stored"].get("embedding_dim")
         return info
 
     def stats(self) -> dict[str, Any]:
@@ -431,12 +680,25 @@ class KnowledgeIndex:
         conn = self._conn_ok()
         if not self.semantic_enabled or self._vector_count(conn) <= 0:
             return None
+        contract = self.check_vector_contract(conn)
+        if contract["mismatch"]:
+            print(f"[kb-semantic] contract mismatch ({contract['reason']}); fallback to FTS5", file=sys.stderr, flush=True)
+            return None
         try:
             q_vecs = embed_texts([query], model_name=self.semantic_model, embedder=self._embedder, batch_size=1)
         except Exception as exc:
             print(f"[kb-semantic] search fallback to FTS5: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             return None
         if not q_vecs:
+            return None
+        q_dim = len(q_vecs[0])
+        stored_dim = contract["stored"].get("embedding_dim")
+        if stored_dim is not None and q_dim != int(stored_dim):
+            print(
+                f"[kb-semantic] query dim mismatch (stored={stored_dim}, query={q_dim}); fallback to FTS5",
+                file=sys.stderr,
+                flush=True,
+            )
             return None
         rows = conn.execute("SELECT path, line_start, line_end, symbol, kind, snippet, vec FROM knowledge_vectors").fetchall()
         sims = cosine_scores(q_vecs[0], [bytes(r["vec"]) for r in rows])

@@ -12,7 +12,12 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 DEFAULT_SEMANTIC_MODEL = "BAAI/bge-small-en-v1.5"
-DEFAULT_SIM_FLOOR = 0.25
+CHUNKING_VERSION = "chunk-v1"
+DISTANCE_METRIC = "cosine"
+# Empirically calibrated on tests/fixtures/rag_eval_en.json with bge-small-en-v1.5:
+# cuts vector-only negative FP rate from 1.000 (at 0.25) to 0.000 and hybrid FP to 0.250
+# while holding hybrid R@3=0.958, MRR=0.917.
+DEFAULT_SIM_FLOOR = 0.62
 DEFAULT_RRF_K = 60
 DEFAULT_BATCH_SIZE = 32
 

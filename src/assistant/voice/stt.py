@@ -6,11 +6,13 @@ import importlib.util
 import inspect
 import os
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 _ALLOWED_LANGUAGES = {"en"}
 ALLOWED_STT_MODELS = ("small.en", "base.en")
+MAX_HOTWORDS_TOKENS = 223
 DEFAULT_STT_PROMPT = "Aria, Leo, STT, TTS, Kokoro, Ollama, Whisper, Python, VRM, Linux, Fedora."
 DEFAULT_VAD_PARAMS: dict[str, int | float] = {
     "threshold": 0.35,
@@ -72,6 +74,46 @@ def prewarm_async(model_size: str = "small.en") -> bool:
     return True
 
 
+def _estimate_tokens(text: str, tokenizer: Any = None) -> int:
+    if tokenizer is not None:
+        try:
+            enc = tokenizer.encode(text)
+            if hasattr(enc, "ids"):
+                return len(enc.ids)
+            if isinstance(enc, (list, tuple)):
+                return len(enc)
+        except Exception:
+            pass
+    # Conservative stdlib estimate when no HF tokenizer is attached (approx 1 token / 3 chars).
+    return max(1, len(text.split()), (len(text) + 2) // 3)
+
+
+def fit_stt_hotwords(
+    terms: str | Sequence[str] | None,
+    tokenizer: Any = None,
+    max_tokens: int = MAX_HOTWORDS_TOKENS,
+) -> str:
+    """Deduplicate and pack whole hotword terms into a comma-separated string within max_tokens."""
+    if not terms or max_tokens <= 0:
+        return ""
+    raw_items = [t.strip() for t in terms.split(",")] if isinstance(terms, str) else [str(t or "").strip() for t in terms]
+    seen: set[str] = set()
+    kept: list[str] = []
+    for item in raw_items:
+        clean = " ".join(item.split())
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in seen:
+            continue
+        candidate = ", ".join((*kept, clean)) if kept else clean
+        if _estimate_tokens(candidate, tokenizer) > max_tokens:
+            continue
+        seen.add(low)
+        kept.append(clean)
+    return ", ".join(kept)
+
+
 def transcribe_wav(
     wav_path: str | Path,
     model_size: str = "small.en",
@@ -81,6 +123,8 @@ def transcribe_wav(
     condition_on_previous_text: bool = False,
     repetition_penalty: float = 1.15,
     no_repeat_ngram_size: int = 2,
+    hotwords: str | Sequence[str] | None = None,
+    prefix: str | None = None,
 ) -> tuple[str, str]:
     """Transcribe a WAV file locally in English and return (transcript, 'en')."""
     eff_lang = "en" if language is None else str(language).strip().lower()
@@ -106,6 +150,16 @@ def transcribe_wav(
     }
     if initial_prompt:
         opt_kwargs["initial_prompt"] = initial_prompt
+    if prefix:
+        opt_kwargs["prefix"] = prefix
+    elif hotwords:
+        hw_str = fit_stt_hotwords(
+            hotwords,
+            tokenizer=getattr(model, "hf_tokenizer", None),
+            max_tokens=MAX_HOTWORDS_TOKENS,
+        )
+        if hw_str:
+            opt_kwargs["hotwords"] = hw_str
     try:
         params = inspect.signature(model.transcribe).parameters
         has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
