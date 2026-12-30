@@ -184,6 +184,13 @@ def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
     checks.append(_check_knowledge(cfg))
     mcp_detail = f"enabled ({len(cfg.mcp_servers)} server(s))" if cfg.mcp_enabled else "disabled (opt-in)"
     checks.append(_item("MCP stdio", "PASS", mcp_detail))
+    from assistant.memory.sleep_agent import sleep_agent_status
+    sa = sleep_agent_status(cfg)
+    sa_detail = (
+        f"enabled (idle={sa['idle_minutes']}m, min_conf={sa['min_confidence']:.2f}, pending={sa['pending_count']})"
+        if sa["enabled"] else "disabled (opt-in)"
+    )
+    checks.append(_item("SleepAgent curator", "PASS", sa_detail))
     return {
         "ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks),
         "strict": strict,

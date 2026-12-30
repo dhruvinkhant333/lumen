@@ -141,7 +141,7 @@ const settingsCtrl = createSettingsController({
   },
 });
 AriaPresence.onInteract((anchorId) => settingsCtrl.interactAnchor(anchorId));
-const utilityPanels = createUtilityPanels({ runConfirmedAction });
+const utilityPanels = createUtilityPanels({ runConfirmedAction, onMemoriesChanged: () => loadMemories() });
 
 function applyTheme(theme) {
   const clean = theme === "warm" ? "warm" : "midnight";
@@ -290,7 +290,7 @@ function switchMemorySubTab(sub, shouldLoad = true) {
   syncMemoryHeaderActions();
   if (shouldLoad) {
     if (memSubTab === "learned") loadLearning();
-    else loadMemories();
+    else { loadMemories(); utilityPanels.loadMemoryProposals(); }
   }
 }
 

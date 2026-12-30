@@ -1,6 +1,7 @@
 /** Daily utility dashboard panels: Health pill, Monitor rings, Knowledge, Audit, Memory filter. */
 import { createTelemetryMonitor } from "/static/telemetry_rings.js";
 import { createJobPoller, loadPermissionGrants } from "/static/hub_extras.js";
+import { createCuratorPanel } from "/static/curator_panel.js";
 
 const csrfToken = () => document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const authHeaders = () => ({ "Content-Type": "application/json", "X-Companion-Token": csrfToken() });
@@ -29,7 +30,7 @@ async function copyText(text, btn) {
   setTimeout(() => { btn.textContent = prev; }, 1100);
 }
 
-export function createUtilityPanels({ runConfirmedAction } = {}) {
+export function createUtilityPanels({ runConfirmedAction, onMemoriesChanged } = {}) {
   const $ = (id) => document.getElementById(id);
   const healthPill = $("health-pill"), monitor = createTelemetryMonitor($("monitor-body") || $("monitor-card"), { onUnloadModel: unloadActiveModel });
   const kbMeta = $("kb-meta"), kbPdfBadge = $("kb-pdf-badge"), kbSemanticBadge = $("kb-semantic-badge");
@@ -39,6 +40,7 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
   const auditRefreshBtn = $("audit-refresh"), auditList = $("audit-list"), grantsBanner = $("perm-grants-banner");
   const memSearchInput = $("mem-search-input"), memFilterCat = $("mem-filter-cat"), memoryList = $("memory-list");
   let healthTimer = null, searchTimer = null;
+  const curator = createCuratorPanel({ authHeaders, onMemoriesChanged });
   const reindexJob = createJobPoller({ btn: kbReindexBtn, metaEl: kbMeta, showError: showKbError, authHeaders, onFinished: async () => { await loadKbRoots(); if (kbSearchInput?.value.trim()) await runKbSearch(); } });
 
   async function unloadActiveModel() {
@@ -249,5 +251,5 @@ export function createUtilityPanels({ runConfirmedAction } = {}) {
 
   refreshHealth();
   healthTimer = setInterval(() => { if (!document.hidden) refreshHealth(); }, 10000);
-  return { refreshHealth, loadKbRoots, loadAudit, applyMemoryFilter };
+  return { refreshHealth, loadKbRoots, loadAudit, applyMemoryFilter, loadMemoryProposals: curator.loadMemoryProposals };
 }

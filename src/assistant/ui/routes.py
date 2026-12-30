@@ -59,6 +59,16 @@ def _mcp_status(b: Any) -> dict[str, Any]:
     return get_mcp_status(b)
 
 
+def _memory_proposals(b: Any) -> dict[str, Any]:
+    from assistant.ui.data_routes import get_memory_proposals
+    return get_memory_proposals(b)
+
+
+def _run_memory_proposals(b: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from assistant.ui.data_routes import run_memory_proposals
+    return run_memory_proposals(b, body)
+
+
 GET_EXACT: dict[str, Callable[[Any], dict[str, Any]]] = {
     "/api/capabilities": lambda b: b.get_capabilities(),
     "/api/status": lambda b: b.status(),
@@ -67,6 +77,7 @@ GET_EXACT: dict[str, Callable[[Any], dict[str, Any]]] = {
     "/api/permissions": lambda b: b.get_permissions(),
     "/api/tools/custom": lambda b: b.get_custom_tools(),
     "/api/mcp/status": lambda b: _mcp_status(b),
+    "/api/memory/proposals": lambda b: _memory_proposals(b),
     "/api/history": lambda b: b.get_history(),
     "/api/memories": lambda b: {"memories": b.list_memories()},
     "/api/reminders": lambda b: {"reminders": b.list_reminders()},
@@ -103,6 +114,7 @@ POST_EXACT: dict[str, Callable[[Any, dict[str, Any]], tuple[int, dict[str, Any]]
     "/api/feedback": lambda b, d: b.save_style_feedback(post_dict(d)),
     "/api/learn/reflect": lambda b, _d: (200, b.reflect_current_session()),
     "/api/memories": post_memories,
+    "/api/memory/proposals/run": lambda b, d: _run_memory_proposals(b, post_dict(d)),
     "/api/index": lambda b, d: (200, b.run_index(str(d.get("path") or "").strip())),
     "/api/model/unload": lambda b, d: b.unload_model(d.get("model")),
     "/api/kb/roots": lambda b, d: b.update_kb_roots(post_dict(d)),
@@ -232,6 +244,14 @@ def dispatch_upload_asset(h: Any, parsed: ParseResult, bridge: Any) -> None:
 
 def dispatch_post(h: Any, path: str, body: Any, bridge: Any, norm_lang: Callable[..., str], study_modes: Any) -> None:
     if (fn := POST_EXACT.get(path)) is not None: c, d = fn(bridge, body); h._json(c, d); return
+    if path.startswith("/api/memory/proposals/") and path.endswith("/review"):
+        raw_id = path[len("/api/memory/proposals/"):-len("/review")].strip("/")
+        try:
+            prop_id = int(raw_id)
+        except ValueError:
+            h._json(400, {"ok": False, "error": "Proposal id must be an integer."}); return
+        from assistant.ui.data_routes import review_memory_proposal
+        c, d = review_memory_proposal(bridge, prop_id, post_dict(body)); h._json(c, d); return
     if path == "/api/voice/stop":
         rec = bridge.take_recording()
         if rec is None: h._json(409, {"error": "Not currently recording."}); return

@@ -118,6 +118,39 @@ def clamp_vad_min_speech_ms(raw: Any, default: int = 180) -> int:
     return max(60, min(1000, int(round(val))))
 
 
+def clamp_sleep_idle_minutes(raw: Any, default: int = 15) -> int:
+    """Clamp SleepAgent idle threshold to [1, 240] minutes."""
+    import math
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    val = float(raw)
+    if not math.isfinite(val):
+        return default
+    return max(1, min(240, int(round(val))))
+
+
+def clamp_sleep_min_confidence(raw: Any, default: float = 0.70) -> float:
+    """Clamp SleepAgent minimum proposal confidence to [0.40, 0.99]."""
+    import math
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    val = float(raw)
+    if not math.isfinite(val):
+        return default
+    return max(0.40, min(0.99, val))
+
+
+def clamp_sleep_max_proposals(raw: Any, default: int = 20) -> int:
+    """Clamp SleepAgent maximum pending proposals cap to [1, 100]."""
+    import math
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    val = float(raw)
+    if not math.isfinite(val):
+        return default
+    return max(1, min(100, int(round(val))))
+
+
 def _clone_worlds(src: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {
         k: {**v, "anchors": [dict(a) for a in v.get("anchors", []) if isinstance(a, dict)]}
@@ -249,9 +282,13 @@ class Config:
     hardware_safe_mode: bool = False
     hardware_auto_apply: bool = False
     hardware_vram_reserve_mib: int = 700
+    sleep_agent_enabled: bool = False
+    sleep_agent_idle_minutes: int = 15
+    sleep_agent_min_confidence: float = 0.70
+    sleep_agent_max_proposals: int = 20
 
     def _apply_json_settings(self) -> list[str]:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}, "hardware": {}, "routing": {}, "cloud": {}, "mcp": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}, "hardware": {}, "routing": {}, "cloud": {}, "mcp": {}, "sleep_agent": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -453,6 +490,15 @@ class Config:
         if "servers" in mcp_cfg:
             from assistant.actions.mcp_client import validate_mcp_servers
             object.__setattr__(self, "mcp_servers", validate_mcp_servers(mcp_cfg.get("servers")))
+        sa_cfg = merged["sleep_agent"]
+        if isinstance(sa_cfg.get("enabled"), bool):
+            object.__setattr__(self, "sleep_agent_enabled", sa_cfg["enabled"])
+        if "idle_minutes" in sa_cfg:
+            object.__setattr__(self, "sleep_agent_idle_minutes", clamp_sleep_idle_minutes(sa_cfg.get("idle_minutes")))
+        if "min_confidence" in sa_cfg:
+            object.__setattr__(self, "sleep_agent_min_confidence", clamp_sleep_min_confidence(sa_cfg.get("min_confidence")))
+        if "max_proposals" in sa_cfg:
+            object.__setattr__(self, "sleep_agent_max_proposals", clamp_sleep_max_proposals(sa_cfg.get("max_proposals")))
         raw_kb_roots = merged["knowledge"].get("roots")
         return [r.strip() for r in raw_kb_roots if isinstance(r, str) and r.strip()] if isinstance(raw_kb_roots, list) else []
 
@@ -464,6 +510,9 @@ class Config:
         object.__setattr__(self, "voice_barge_in_mode", normalize_barge_in_mode(self.voice_barge_in_mode))
         object.__setattr__(self, "voice_vad_threshold", clamp_vad_threshold(self.voice_vad_threshold))
         object.__setattr__(self, "voice_vad_min_speech_ms", clamp_vad_min_speech_ms(self.voice_vad_min_speech_ms))
+        object.__setattr__(self, "sleep_agent_idle_minutes", clamp_sleep_idle_minutes(self.sleep_agent_idle_minutes))
+        object.__setattr__(self, "sleep_agent_min_confidence", clamp_sleep_min_confidence(self.sleep_agent_min_confidence))
+        object.__setattr__(self, "sleep_agent_max_proposals", clamp_sleep_max_proposals(self.sleep_agent_max_proposals))
         object.__setattr__(self, "hardware_profile_override", normalize_profile_override(self.hardware_profile_override))
         object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(self.hardware_vram_reserve_mib))
         object.__setattr__(self, "routing_complexity_threshold", clamp_complexity_threshold(self.routing_complexity_threshold))

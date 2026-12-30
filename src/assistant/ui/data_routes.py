@@ -1387,6 +1387,34 @@ def get_mcp_status(self) -> dict[str, Any]:
     return get_mcp_manager(self.cfg).status_payload()
 
 
+def get_memory_proposals(self) -> dict[str, Any]:
+    """Return SleepAgent enabled status and reviewable pending memory proposals."""
+    from assistant.memory.sleep_agent import SleepAgent, sleep_agent_status
+    st = sleep_agent_status(self.cfg)
+    proposals = SleepAgent(self.cfg).list_proposals(status="pending", limit=st["max_proposals"]) if self.cfg.memory_db_path.is_file() else []
+    return {
+        "ok": True,
+        "enabled": st["enabled"],
+        "config": st,
+        "proposals": proposals,
+    }
+
+
+def run_memory_proposals(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Run a manual SleepAgent dry-run/staging curation pass (never mutates live memories)."""
+    from assistant.memory.sleep_agent import SleepAgent
+    dry_run = bool(body.get("dry_run", True))
+    res = SleepAgent(self.cfg).run_curation_pass(dry_run=dry_run, require_idle=False)
+    return 200, res
+
+
+def review_memory_proposal(self, proposal_id: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Approve or reject a single pending SleepAgent proposal (CSRF enforced by handler)."""
+    from assistant.memory.sleep_agent import SleepAgent
+    decision = str(body.get("decision") or "").strip().lower()
+    return SleepAgent(self.cfg).review_proposal(int(proposal_id), decision)
+
+
 def upload_entity_asset(self, entity_id: str, filename: str, data: bytes) -> tuple[int, dict[str, Any]]:
     """Validate, atomically store, and audit a .vrm/.vrma upload under data/entities/."""
     from assistant.entities.registry import MAX_ASSET_BYTES
