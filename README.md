@@ -2,12 +2,22 @@
 
 Offline-first Fedora desktop AI companion (default starter persona: Aria).
 
-## Quickstart & Bring Your Own Avatar (.vrm)
+## Quickstart (Linux) & Bring Your Own Avatar (.vrm)
 
-- **Local LLM:** Install Ollama and pull the default model with `ollama pull qwen3.5:4b`.
-- **Avatar (.vrm):** Drop any VRM 0.x/1.0 avatar (e.g. from VRoid Studio) into `data/entities/aria/avatar.vrm`, or add custom companions in `Settings -> Assistant -> Companions`.
+```bash
+# One-command idempotent Linux setup (creates .venv, checks Ollama, runs doctor.py)
+./scripts/setup.sh
+
+# Dry check only (no .venv creation or installs), or skip desktop shortcut tip
+./scripts/setup.sh --check
+./scripts/setup.sh --no-desktop
+```
+
+- **Scope:** Tested on **Linux** desktops only (PipeWire preferred, with PulseAudio/ALSA fallbacks; screenshot capture via `spectacle`, `gnome-screenshot`, `grim`, or `scrot`).
+- **Local LLM:** Install Ollama and pull the default model manually with `ollama pull qwen3.5:4b` (the setup script never auto-downloads large weights).
+- **Avatar & Animations (`.vrm` / `.vrma`):** Drag and drop `.vrm` avatars or `.vrma` animations in `Settings -> Companions` (verified for `glTF` binary header, max 50 MiB, stored safely under `data/entities/`), or place an avatar directly at `data/entities/aria/avatar.vrm`.
 - **Optional Hybrid Semantic Search:** Install `fastembed` in `.venv` for CPU-only hybrid semantic search (BM25 + RRF); otherwise search runs cleanly on SQLite FTS5.
-- **License:** MIT License ([`LICENSE`](LICENSE)).
+- **License:** MIT License ([`LICENSE`](LICENSE)). App icon: [`lumen-icon.png`](src/assistant/ui/static/lumen-icon.png).
 
 ## V1.0 Capabilities
 

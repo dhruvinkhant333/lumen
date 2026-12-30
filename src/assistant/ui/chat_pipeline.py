@@ -22,6 +22,7 @@ from assistant.life.vibe import analyze_turn_vibe, build_expression_timeline, fo
 from assistant.memory.learning import build_learning_context
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
+from assistant.ui.data_routes import maybe_emit_escalation_hint
 from assistant.ui.envelope import StreamingEnvelopeParser, TURN_ENVELOPE_SCHEMA, build_envelope_instruction, match_gesture_stem
 from assistant.ui.expression_policy import (
     _EXPR_BUF_PREFIXES,
@@ -1262,6 +1263,11 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 self._emit_expression_event(emit, ent_id, turn_expr)
             memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
             self._maybe_emit_hint(memory, message, emit)
+            if active_ent["kind"] != "pet":
+                maybe_emit_escalation_hint(
+                    self.cfg, message, emit,
+                    kb_hits=len(kb_hits), history_len=len(history),
+                )
             if want_speak and reply:
                 self._speak_reply_sse(
                     reply, active_ent, voice_cfg, skip_tts, active_lang, emit,
@@ -1333,6 +1339,11 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 emit("token", {"text": reply})
             memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
             self._maybe_emit_hint(memory, message, emit)
+            if active_ent["kind"] != "pet":
+                maybe_emit_escalation_hint(
+                    self.cfg, message, emit,
+                    kb_hits=len(kb_hits), history_len=len(history),
+                )
             if want_speak and reply:
                 if pipe_streamer is not None:
                     try:

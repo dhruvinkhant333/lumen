@@ -531,3 +531,9 @@ def register_default_tools(
     register_desktop_tools(registry, config, get_mem)
     from assistant.actions.custom_tools import register_custom_tools
     register_custom_tools(registry, config)
+
+
+def get_mcp_manager(config: Config) -> Any:
+    """Return a feature-flagged McpToolManager configured from Config."""
+    from assistant.actions.mcp_client import McpToolManager
+    return McpToolManager.from_config(config)

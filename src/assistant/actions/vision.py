@@ -10,6 +10,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from assistant.actions.platform_adapters import (
+    build_capture_cmd,
+    capture_install_hint,
+    detect_capture_adapter,
+)
 from assistant.models.ollama_client import OllamaClient
 
 DEFAULT_VISION_PROMPT = "Describe what is on my screen and help me with it."
@@ -56,11 +61,11 @@ def _downscale_image(ffmpeg_bin: str, src_png: Path, dst_jpg: Path, timeout_s: f
 
 def capture_screen_base64(*, timeout_s: float = _DEFAULT_TIMEOUT_S, delay_ms: int = 0) -> dict[str, Any]:
     """Capture active screen on-demand into memory; zero screenshots are persisted to disk."""
-    spectacle_bin = shutil.which("spectacle")
-    if not spectacle_bin:
+    adapter = detect_capture_adapter(which_fn=shutil.which)
+    if adapter is None:
         return {
             "ok": False,
-            "error": "Screen capture tool 'spectacle' is not available on PATH.",
+            "error": capture_install_hint(),
             "code": "spectacle_missing",
         }
     d_ms = _clamp_delay_ms(delay_ms)
@@ -69,21 +74,20 @@ def capture_screen_base64(*, timeout_s: float = _DEFAULT_TIMEOUT_S, delay_ms: in
     raw_png = tmp_dir / "capture.png"
     scaled_jpg = tmp_dir / "capture_1024.jpg"
     try:
-        cmd = [spectacle_bin, "-b", "-n", "-f"]
-        if d_ms > 0:
-            cmd.extend(["-d", str(d_ms)])
-        cmd.extend(["-o", str(raw_png)])
+        cmd, pre_sleep_s = build_capture_cmd(adapter, raw_png, delay_ms=d_ms)
+        if pre_sleep_s > 0:
+            time.sleep(pre_sleep_s)
         try:
             proc = subprocess.run(cmd, shell=False, capture_output=True, timeout=cap_timeout_s, check=False)
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"Screen capture timed out after {int(cap_timeout_s)}s.", "code": "capture_timeout"}
         except OSError as exc:
-            return {"ok": False, "error": f"Failed to run spectacle: {exc}", "code": "capture_error"}
+            return {"ok": False, "error": f"Failed to run {adapter.name}: {exc}", "code": "capture_error"}
 
         if proc.returncode != 0:
             return {
                 "ok": False,
-                "error": _clean_error(proc.stderr, f"spectacle exited with code {proc.returncode}."),
+                "error": _clean_error(proc.stderr, f"{adapter.name} exited with code {proc.returncode}."),
                 "code": "capture_failed",
             }
         if not raw_png.is_file() or raw_png.stat().st_size <= 0:
@@ -110,6 +114,7 @@ def capture_screen_base64(*, timeout_s: float = _DEFAULT_TIMEOUT_S, delay_ms: in
             "mime": mime,
             "bytes": len(img_bytes),
             "downscaled": downscaled,
+            "adapter": adapter.name,
         }
     finally:
         for path in (scaled_jpg, raw_png):

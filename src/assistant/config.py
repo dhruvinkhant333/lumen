@@ -204,13 +204,17 @@ class Config:
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
+    routing_suggest_cloud: bool = False
+    routing_complexity_threshold: float = 0.65
+    mcp_enabled: bool = False
+    mcp_servers: tuple[dict[str, Any], ...] = ()
     hardware_profile_override: str = "auto"
     hardware_safe_mode: bool = False
     hardware_auto_apply: bool = False
     hardware_vram_reserve_mib: int = 700
 
     def _apply_json_settings(self) -> list[str]:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}, "hardware": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "features": {}, "desktop": {}, "life": {}, "knowledge": {}, "hardware": {}, "routing": {}, "cloud": {}, "mcp": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -386,15 +390,36 @@ class Config:
         if "vram_reserve_mib" in hw_cfg:
             from assistant.hardware import clamp_vram_reserve
             object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(hw_cfg.get("vram_reserve_mib")))
+        rt_cfg = merged["routing"]
+        if isinstance(rt_cfg.get("suggest_cloud"), bool):
+            object.__setattr__(self, "routing_suggest_cloud", rt_cfg["suggest_cloud"])
+        if "complexity_threshold" in rt_cfg:
+            from assistant.models.complexity_router import clamp_complexity_threshold
+            object.__setattr__(self, "routing_complexity_threshold", clamp_complexity_threshold(rt_cfg.get("complexity_threshold")))
+        cloud_cfg = merged["cloud"]
+        for ck, cattr in (("url", "cloud_url"), ("model", "cloud_model")):
+            if not getattr(self, cattr) and isinstance(cloud_cfg.get(ck), str) and cloud_cfg[ck].strip():
+                object.__setattr__(self, cattr, cloud_cfg[ck].strip())
+        mcp_cfg = merged["mcp"]
+        if isinstance(mcp_cfg.get("enabled"), bool):
+            object.__setattr__(self, "mcp_enabled", mcp_cfg["enabled"])
+        if "servers" in mcp_cfg:
+            from assistant.actions.mcp_client import validate_mcp_servers
+            object.__setattr__(self, "mcp_servers", validate_mcp_servers(mcp_cfg.get("servers")))
         raw_kb_roots = merged["knowledge"].get("roots")
         return [r.strip() for r in raw_kb_roots if isinstance(r, str) and r.strip()] if isinstance(raw_kb_roots, list) else []
 
     def __post_init__(self) -> None:
         from assistant.hardware import clamp_vram_reserve, normalize_profile_override
+        from assistant.models.complexity_router import clamp_complexity_threshold
         json_kb_roots = self._apply_json_settings()
         object.__setattr__(self, "ollama_keep_alive", validate_keep_alive(self.ollama_keep_alive, "5m"))
         object.__setattr__(self, "hardware_profile_override", normalize_profile_override(self.hardware_profile_override))
         object.__setattr__(self, "hardware_vram_reserve_mib", clamp_vram_reserve(self.hardware_vram_reserve_mib))
+        object.__setattr__(self, "routing_complexity_threshold", clamp_complexity_threshold(self.routing_complexity_threshold))
+        if self.mcp_servers:
+            from assistant.actions.mcp_client import validate_mcp_servers
+            object.__setattr__(self, "mcp_servers", validate_mcp_servers(self.mcp_servers))
         if not self.whisper_model:
             env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
             local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"

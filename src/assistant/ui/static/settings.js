@@ -68,6 +68,10 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const entitiesModalBackdrop = document.getElementById("entities-modal-backdrop");
   const entitiesModalClose = document.getElementById("entities-modal-close");
   const entitiesModalList = document.getElementById("entities-modal-list");
+  const assetEntitySelect = document.getElementById("asset-entity-select");
+  const assetDropzone = document.getElementById("asset-dropzone");
+  const assetFileInput = document.getElementById("asset-file-input");
+  const assetUploadStatus = document.getElementById("asset-upload-status");
   const voiceSyncToggle = document.getElementById("voice-sync-toggle");
   const thinkingFillersToggle = document.getElementById("thinking-fillers-toggle");
   const voiceProviderSelect = document.getElementById("voice-provider-select");
@@ -158,6 +162,17 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (entitiesSummaryNames && cachedEntities.length) {
       entitiesSummaryNames.textContent = cachedEntities.map((e) => e.name).join(" · ");
     }
+    if (assetEntitySelect && cachedEntities.length) {
+      const prev = assetEntitySelect.value || speaker;
+      assetEntitySelect.textContent = "";
+      for (const ent of cachedEntities) {
+        const opt = document.createElement("option");
+        opt.value = ent.id;
+        opt.textContent = ent.name;
+        assetEntitySelect.appendChild(opt);
+      }
+      assetEntitySelect.value = cachedEntities.some((e) => e.id === prev) ? prev : cachedEntities[0].id;
+    }
     if (!entitiesModalList) return;
     entitiesModalList.textContent = "";
     for (const ent of cachedEntities) {
@@ -224,6 +239,49 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   function openEntitiesModal() {
     if (entitiesModalBackdrop) entitiesModalBackdrop.classList.remove("hidden");
     loadEntities();
+  }
+
+  function setAssetStatus(msg, isError = false) {
+    if (!assetUploadStatus) return;
+    assetUploadStatus.textContent = msg || "";
+    assetUploadStatus.classList.toggle("hidden", !msg);
+    assetUploadStatus.classList.toggle("is-error", Boolean(isError));
+  }
+
+  async function uploadAssetFile(file) {
+    if (!file) return;
+    const name = String(file.name || "");
+    const low = name.toLowerCase();
+    if (!low.endsWith(".vrm") && !low.endsWith(".vrma")) {
+      setAssetStatus("Only .vrm and .vrma files are supported.", true);
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setAssetStatus("File exceeds the 50 MiB limit.", true);
+      return;
+    }
+    const entityId = assetEntitySelect?.value || "aria";
+    setAssetStatus(`Uploading ${name} (${Math.max(1, Math.round(file.size / 1024))} KiB)...`, false);
+    try {
+      const tok = headers()["X-Companion-Token"] || "";
+      const url = `/api/entities/upload-asset?entity_id=${encodeURIComponent(entityId)}&filename=${encodeURIComponent(name)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Companion-Token": tok },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+      if (!res.ok || !data.ok) {
+        setAssetStatus(data.error || `Upload failed (HTTP ${res.status}).`, true);
+        return;
+      }
+      setAssetStatus(`Imported ${data.asset?.path || name}.`, false);
+      renderEntitiesModal(data);
+    } catch (err) {
+      setAssetStatus(`Upload failed: ${err?.message || "network error"}`, true);
+    } finally {
+      if (assetFileInput) assetFileInput.value = "";
+    }
   }
 
   function closeEntitiesModal() {
@@ -593,6 +651,20 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (entitiesManageBtn) entitiesManageBtn.addEventListener("click", openEntitiesModal);
     if (entitiesModalClose) entitiesModalClose.addEventListener("click", closeEntitiesModal);
     if (entitiesModalBackdrop) entitiesModalBackdrop.addEventListener("click", (ev) => { if (ev.target === entitiesModalBackdrop) closeEntitiesModal(); });
+    if (assetDropzone && assetFileInput) {
+      assetDropzone.addEventListener("click", () => assetFileInput.click());
+      assetDropzone.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); assetFileInput.click(); }
+      });
+      assetFileInput.addEventListener("change", () => uploadAssetFile(assetFileInput.files?.[0]));
+      for (const evName of ["dragenter", "dragover"]) {
+        assetDropzone.addEventListener(evName, (ev) => { ev.preventDefault(); assetDropzone.classList.add("drag-over"); });
+      }
+      for (const evName of ["dragleave", "drop"]) {
+        assetDropzone.addEventListener(evName, (ev) => { ev.preventDefault(); assetDropzone.classList.remove("drag-over"); });
+      }
+      assetDropzone.addEventListener("drop", (ev) => uploadAssetFile(ev.dataTransfer?.files?.[0]));
+    }
     if (voiceSyncToggle) voiceSyncToggle.addEventListener("change", () => {
       voiceSyncEnabled = Boolean(voiceSyncToggle.checked);
       try { localStorage.setItem("companion_voice_sync", String(voiceSyncEnabled)); } catch (_e) {}

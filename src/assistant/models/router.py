@@ -64,6 +64,18 @@ def redact_secrets(text: str) -> tuple[str, int]:
     return _KV_SECRET_RE.sub(_kv_repl, cleaned), total
 
 
+def normalize_cloud_endpoint(url: str) -> str:
+    """Append /chat/completions when given an OpenAI-compatible /v1 base URL."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    stripped = raw.rstrip("/")
+    parsed = urlparse(stripped)
+    if (parsed.path or "").endswith("/v1"):
+        return f"{stripped}/chat/completions"
+    return raw
+
+
 def validate_cloud_url(url: str) -> str:
     """Enforce https:// (or loopback http:// for tests) and return hostname."""
     raw = (url or "").strip()
@@ -120,8 +132,9 @@ class CloudClient:
             return CloudResult(ok=False, error=_scrub(str(exc), self.api_key), model=m)
         if not self.api_key or not m:
             return CloudResult(ok=False, error="Cloud API key or model not configured.", model=m, host=host)
+        target_url = normalize_cloud_endpoint(self.url)
         req = Request(
-            self.url, data=json.dumps({"model": m, "messages": messages}).encode("utf-8"), method="POST",
+            target_url, data=json.dumps({"model": m, "messages": messages}).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
         )
         try:

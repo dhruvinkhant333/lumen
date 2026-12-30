@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import json, re
+import json, os, re, tempfile
 from pathlib import Path
 from typing import Any
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
+ASSET_EXTS = (".vrm", ".vrma")
+MAX_ASSET_BYTES = 50 * 1024 * 1024
+GLTF_MAGIC = b"glTF"
 _EXPR_NAMES = (
     "neutral", "soft_smile", "happy", "super_happy", "shy", "warm_care",
     "sad", "pout", "angry", "annoyed", "surprised", "confused",
@@ -270,6 +273,40 @@ def _norm_manifest(slug: str, raw: dict[str, Any], avatar_url: str | None = None
     }
 
 
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".asset_", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def validate_asset_upload(entity_id: str, filename: str, data: bytes) -> tuple[str, str, str]:
+    """Validate uploaded .vrm/.vrma asset and return (slug, ext, safe_filename)."""
+    slug = _valid_slug(entity_id)
+    raw = str(filename or "").strip()
+    if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise ValueError(f"Invalid asset filename: '{filename}'.")
+    ext = Path(raw).suffix.lower()
+    if ext not in ASSET_EXTS:
+        raise ValueError("Only .vrm and .vrma files are allowed.")
+    if not data:
+        raise ValueError("Uploaded file is empty.")
+    if len(data) > MAX_ASSET_BYTES:
+        raise ValueError(f"Uploaded file exceeds {MAX_ASSET_BYTES // (1024 * 1024)} MiB limit.")
+    if len(data) < 12 or data[:4] != GLTF_MAGIC:
+        raise ValueError("Invalid glTF binary header; expected a valid .vrm or .vrma file.")
+    if ext == ".vrm":
+        return slug, ext, "avatar.vrm"
+    stem = re.sub(r"[^a-z0-9_-]+", "_", Path(raw).stem.lower()).strip("_-")[:48] or "animation"
+    return slug, ext, f"{stem}.vrma"
+
+
 class EntityRegistry:
     """Seeds and auto-discovers drop-in entities from <data_dir>/entities/."""
 
@@ -454,3 +491,36 @@ class EntityRegistry:
         _p, av_url = self._avatar_for(slug, folder)
         norm["avatar_url"] = av_url
         return norm
+
+    def save_asset(self, entity_id: str, filename: str, data: bytes) -> dict[str, Any]:
+        """Validate and atomically store a .vrm avatar or .vrma animation under data/entities/<slug>/."""
+        slug, ext, safe_name = validate_asset_upload(entity_id, filename, data)
+        base = self.entities_dir.resolve()
+        folder = (base / slug).resolve()
+        if not folder.is_relative_to(base):
+            raise ValueError(f"Invalid entity id: '{entity_id}'.")
+        dest = (folder / safe_name) if ext == ".vrm" else (folder / "animations" / safe_name)
+        dest_res = dest.resolve()
+        if not dest_res.is_relative_to(folder):
+            raise ValueError("Asset path escapes entity directory.")
+        _atomic_write_bytes(dest_res, data)
+        if ext == ".vrm":
+            manifest = folder / "entity.json"
+            existing: dict[str, Any] = {}
+            if manifest.is_file():
+                try:
+                    loaded = json.loads(manifest.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        existing = loaded
+                except (OSError, json.JSONDecodeError):
+                    existing = {}
+            existing["has_vrm"] = True
+            self.save_entity(slug, existing)
+        rel_path = f"data/entities/{slug}/{safe_name}" if ext == ".vrm" else f"data/entities/{slug}/animations/{safe_name}"
+        return {
+            "entity_id": slug,
+            "kind": "avatar_vrm" if ext == ".vrm" else "animation_vrma",
+            "filename": safe_name,
+            "path": rel_path,
+            "bytes": len(data),
+        }
