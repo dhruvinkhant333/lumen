@@ -167,6 +167,8 @@ def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
     checks.extend(_check_voice(cfg))
     checks.extend(_check_desktop_utils())
     checks.append(_check_knowledge(cfg))
+    mcp_detail = f"enabled ({len(cfg.mcp_servers)} server(s))" if cfg.mcp_enabled else "disabled (opt-in)"
+    checks.append(_item("MCP stdio", "PASS", mcp_detail))
     return {
         "ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks),
         "strict": strict,

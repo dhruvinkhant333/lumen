@@ -1357,6 +1357,12 @@ def get_custom_tools(self) -> dict[str, Any]:
     return {"ok": True, "tools": tools, "warnings": warnings}
 
 
+def get_mcp_status(self) -> dict[str, Any]:
+    """Return read-only MCP stdio status without exposing env vars or secrets."""
+    from assistant.actions.tools import get_mcp_manager
+    return get_mcp_manager(self.cfg).status_payload()
+
+
 def upload_entity_asset(self, entity_id: str, filename: str, data: bytes) -> tuple[int, dict[str, Any]]:
     """Validate, atomically store, and audit a .vrm/.vrma upload under data/entities/."""
     from assistant.entities.registry import MAX_ASSET_BYTES

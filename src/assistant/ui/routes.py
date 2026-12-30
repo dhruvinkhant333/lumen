@@ -54,6 +54,11 @@ def post_memories(b: Any, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return 200, b.save_memory(cat, content)
 
 
+def _mcp_status(b: Any) -> dict[str, Any]:
+    from assistant.ui.data_routes import get_mcp_status
+    return get_mcp_status(b)
+
+
 GET_EXACT: dict[str, Callable[[Any], dict[str, Any]]] = {
     "/api/capabilities": lambda b: b.get_capabilities(),
     "/api/status": lambda b: b.status(),
@@ -61,6 +66,7 @@ GET_EXACT: dict[str, Callable[[Any], dict[str, Any]]] = {
     "/api/kb/roots": lambda b: b.kb_roots_payload(),
     "/api/permissions": lambda b: b.get_permissions(),
     "/api/tools/custom": lambda b: b.get_custom_tools(),
+    "/api/mcp/status": lambda b: _mcp_status(b),
     "/api/history": lambda b: b.get_history(),
     "/api/memories": lambda b: {"memories": b.list_memories()},
     "/api/reminders": lambda b: {"reminders": b.list_reminders()},
