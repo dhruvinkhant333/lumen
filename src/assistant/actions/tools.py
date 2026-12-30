@@ -480,3 +480,5 @@ def register_default_tools(
     registry.register("create_handoff_pack", LEVEL_CONFIRM_WRITE, run_handoff, "Write redacted data/context_pack.md for Antigravity handoff.", preview=preview_handoff)
     from assistant.actions.desktop import register_desktop_tools
     register_desktop_tools(registry, config, get_mem)
+    from assistant.actions.custom_tools import register_custom_tools
+    register_custom_tools(registry, config)

@@ -3,10 +3,12 @@
 const DEFAULT_VISION_PROMPT = "Describe what is on my screen and help me with it.";
 const DEFAULT_DELAY_MS = 2500;
 const MODE_LABELS = { local: "Local", cloud: "Cloud", handoff: "Handoff" };
+const STUDY_LABELS = { off: "", explore: "Explore", quiz: "Quiz", debug: "Debug" };
 
 export function createHybridVision({ input, headers, addBubble, renderFormattedText, sendChat, setUIState } = {}) {
   const $ = (id) => document.getElementById(id);
   const routeBtns = Array.from(document.querySelectorAll("[data-route-mode]"));
+  const studyBtns = Array.from(document.querySelectorAll("[data-study-mode]"));
   const toolsWrap = $("chat-tools-wrap"), toolsBtn = $("btn-chat-tools"), popover = $("chat-tools-popover");
   const screenBtn = $("btn-screen-vision"), packBtn = $("btn-handoff-pack"), statusEl = $("vision-status");
   const backdrop = $("hybrid-preview-backdrop"), modalTitle = $("hybrid-preview-title"), modalClose = $("hybrid-preview-close");
@@ -14,24 +16,19 @@ export function createHybridVision({ input, headers, addBubble, renderFormattedT
   const tokensEl = $("hybrid-preview-tokens"), bytesEl = $("hybrid-preview-bytes"), payloadEl = $("hybrid-preview-payload");
   const approveBtn = $("hybrid-preview-approve"), copyBtn = $("hybrid-preview-copy"), cancelBtn = $("hybrid-preview-cancel");
 
-  let routeMode = "local", pendingCloudMsg = "", modalMode = "cloud";
+  let routeMode = "local", studyMode = "off", pendingCloudMsg = "", modalMode = "cloud";
   let visionBusy = false, packBusy = false, lastPackContent = "", countdownTimers = [];
-
-  const getRouteMode = () => routeMode;
+  const getRouteMode = () => routeMode, getStudyMode = () => studyMode;
   const isPopoverOpen = () => Boolean(popover && !popover.classList.contains("hidden"));
   const isModalOpen = () => Boolean(backdrop && !backdrop.classList.contains("hidden"));
-
-  function closePopover() {
-    popover?.classList.add("hidden");
-    toolsBtn?.setAttribute("aria-expanded", "false");
+  const closePopover = () => { popover?.classList.add("hidden"); toolsBtn?.setAttribute("aria-expanded", "false"); };
+  const togglePopover = () => { if (popover) toolsBtn?.setAttribute("aria-expanded", String(popover.classList.toggle("hidden") === false)); };
+  function updateToolsLabel() {
+    if (!toolsBtn) return;
+    const m = MODE_LABELS[routeMode], s = STUDY_LABELS[studyMode];
+    toolsBtn.textContent = s ? `${m} · ${s} ▾` : `Mode: ${m} ▾`;
+    toolsBtn.classList.toggle("study-active", Boolean(s));
   }
-
-  function togglePopover() {
-    if (!popover) return;
-    const open = popover.classList.toggle("hidden") === false;
-    toolsBtn?.setAttribute("aria-expanded", String(open));
-  }
-
   function setRouteMode(mode) {
     routeMode = (mode === "cloud" || mode === "handoff") ? mode : "local";
     for (const btn of routeBtns) {
@@ -40,7 +37,16 @@ export function createHybridVision({ input, headers, addBubble, renderFormattedT
       btn.setAttribute("aria-pressed", String(active));
       btn.setAttribute("aria-checked", String(active));
     }
-    if (toolsBtn) toolsBtn.textContent = `Mode: ${MODE_LABELS[routeMode]} ▾`;
+    updateToolsLabel();
+  }
+  function setStudyMode(mode) {
+    studyMode = (mode === "explore" || mode === "quiz" || mode === "debug") ? mode : "off";
+    for (const btn of studyBtns) {
+      const active = btn.dataset.studyMode === studyMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    updateToolsLabel();
   }
 
   function setStatus(text) {
@@ -205,6 +211,7 @@ export function createHybridVision({ input, headers, addBubble, renderFormattedT
   function bind() {
     toolsBtn?.addEventListener("click", (ev) => { ev.stopPropagation(); togglePopover(); });
     for (const btn of routeBtns) btn.addEventListener("click", () => { setRouteMode(btn.dataset.routeMode); closePopover(); });
+    for (const btn of studyBtns) btn.addEventListener("click", () => { setStudyMode(btn.dataset.studyMode); closePopover(); });
     document.addEventListener("click", (ev) => { if (isPopoverOpen() && toolsWrap && !toolsWrap.contains(ev.target)) closePopover(); });
     screenBtn?.addEventListener("click", (ev) => runScreenVision(ev));
     packBtn?.addEventListener("click", () => buildHandoffPack());
@@ -219,7 +226,8 @@ export function createHybridVision({ input, headers, addBubble, renderFormattedT
       sendChat(msg, { routeMode: "cloud", approvedPreview: true });
     });
     setRouteMode("local");
+    setStudyMode("off");
   }
 
-  return { bind, getRouteMode, setRouteMode, openCloudPreview, buildHandoffPack, runScreenVision, isModalOpen, closeModal, handleEscape };
+  return { bind, getRouteMode, setRouteMode, getStudyMode, setStudyMode, openCloudPreview, buildHandoffPack, runScreenVision, isModalOpen, closeModal, handleEscape };
 }

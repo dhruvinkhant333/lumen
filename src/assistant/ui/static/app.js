@@ -992,6 +992,8 @@ async function sendChat(message, opts = {}) {
   let streamedText = "";
   const lang = "en";
   const reqBody = { message, think_mode: thinkMode, lang, language: lang };
+  const studyMode = typeof opts.studyMode === "string" ? opts.studyMode : hybridVision.getStudyMode();
+  reqBody.study_mode = studyMode || "off";
   if (opts.routeMode === "cloud" && opts.approvedPreview === true) {
     reqBody.route_mode = "cloud";
     reqBody.approved_preview = true;

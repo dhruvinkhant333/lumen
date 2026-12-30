@@ -1210,3 +1210,14 @@ def build_handoff_pack(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]
         "preview": cleaned[:400],
         "content": cleaned,
     }
+
+
+def get_custom_tools(self) -> dict[str, Any]:
+    """Return validated drop-in custom tool metadata and skipped manifest warnings."""
+    from assistant.actions.custom_tools import BUILTIN_TOOL_NAMES, load_custom_tools
+    specs, warnings = load_custom_tools(self.cfg.data_dir, reserved_names=BUILTIN_TOOL_NAMES)
+    tools = [
+        {"name": s["name"], "description": s["description"], "level": s["level"]}
+        for s in specs
+    ]
+    return {"ok": True, "tools": tools, "warnings": warnings}
