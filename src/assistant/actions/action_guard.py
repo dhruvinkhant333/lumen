@@ -26,7 +26,7 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "type": "object",
             "properties": {
                 "label": {"type": "string", "description": "Short description of what to remind about."},
-                "minutes": {"type": "number", "description": "Positive number of minutes from now until the reminder triggers."},
+                "minutes": {"type": "number", "description": "Positive number of minutes from now until the reminder triggers (0.1 to 10080, up to 7 days)."},
             },
             "required": ["label", "minutes"],
         },
@@ -163,11 +163,22 @@ def should_attach_tools(user_text: str, *, pending_active: bool = False) -> bool
 
 _REMINDER_MENTION_RE = re.compile(r"\b(?:remind\s+me|set\s+(?:a\s+|an\s+|my\s+)?reminder|reminder\s+for|set\s+an?\s+alarm)\b", re.IGNORECASE)
 _PAST_DATE_RE = re.compile(r"\b(?:yesterday|last\s+(?:night|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d+\s+(?:mins?|minutes?|hours?|days?)\s+ago)\b", re.IGNORECASE)
+_WEEKDAY_MAP: dict[str, int] = {
+    "monday": 0, "mon": 0, "munday": 0, "mondy": 0,
+    "tuesday": 1, "tue": 1, "tues": 1, "teusday": 1, "tuesdy": 1,
+    "wednesday": 2, "wed": 2, "wednsday": 2, "wensday": 2, "wednesdy": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "thursdy": 3, "thrusday": 3,
+    "friday": 4, "fri": 4, "frieday": 4, "fridy": 4, "firday": 4,
+    "saturday": 5, "sat": 5, "saturdy": 5, "saterday": 5,
+    "sunday": 6, "sun": 6, "sundy": 6,
+}
+_WEEKDAY_ALT = "|".join(sorted(_WEEKDAY_MAP, key=len, reverse=True))
+_WEEKDAY_RE = re.compile(rf"\b(?:(next)\s+)?({_WEEKDAY_ALT})\b", re.IGNORECASE)
 _FUTURE_TIME_RE = re.compile(
-    r"\b(?:in\s+\d+(?:\.\d+)?\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b|"
-    r"tomorrow\b|tonight\b|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
-    r"(?:at\s+)?(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:am|pm)\b|"
-    r"(?:at\s+)?(?:[01]?\d|2[0-3]):[0-5]\d\b)",
+    rf"\b(?:in\s+\d+(?:\.\d+)?\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b|"
+    rf"tomorrow\b|tonight\b|noon\b|midnight\b|next\s+(?:week|month|{_WEEKDAY_ALT})\b|(?:on\s+)?(?:{_WEEKDAY_ALT})\b|"
+    rf"(?:at\s+)?(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:am|pm)\b|"
+    rf"(?:at\s+)?(?:[01]?\d|2[0-3]):[0-5]\d\b)",
     re.IGNORECASE,
 )
 _REL_DURATION_RE = re.compile(
@@ -208,17 +219,31 @@ def parse_future_minutes(text: str, now: datetime | None = None) -> int | None:
         return mins if mins >= 1 else None
 
     day_offset: int | None = None
+    weekday_matched = False
     if "tomorrow" in raw:
         day_offset = 1
     elif "today" in raw or "tonight" in raw:
         day_offset = 0
+    else:
+        wm = _WEEKDAY_RE.search(raw)
+        if wm:
+            target_wd = _WEEKDAY_MAP[wm.group(2).lower()]
+            delta = (target_wd - cur.weekday()) % 7
+            if wm.group(1) and delta == 0:
+                delta = 7
+            day_offset = delta
+            weekday_matched = True
 
     daypart_match = re.search(r"\b(morning|afternoon|evening|night)\b", raw)
     daypart = daypart_match.group(1) if daypart_match else ("night" if "tonight" in raw else None)
 
     hour: int | None = None
     minute = 0
-    for cm in _CLOCK_RE.finditer(raw):
+    if re.search(r"\bnoon\b", raw):
+        hour, minute = 12, 0
+    elif re.search(r"\bmidnight\b", raw):
+        hour, minute = 0, 0
+    for cm in ([] if hour is not None else _CLOCK_RE.finditer(raw)):
         h_val = int(cm.group(1))
         m_val = int(cm.group(2) or 0)
         ampm = cm.group(3)
@@ -250,7 +275,9 @@ def parse_future_minutes(text: str, now: datetime | None = None) -> int | None:
     target_date = cur.date() + timedelta(days=day_offset if day_offset is not None else 0)
     target = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=cur.tzinfo)
     if target <= cur:
-        if day_offset is None:
+        if weekday_matched:
+            target += timedelta(days=7)
+        elif day_offset is None or re.search(r"\bmidnight\b", raw):
             target += timedelta(days=1)
         else:
             return None
@@ -312,9 +339,9 @@ class PendingActionState:
             if existing is not None:
                 if title and existing.get("title", "reminder") == "reminder":
                     existing["title"] = clean_title
-                existing["user_time"] = None
-                existing["computed_minutes"] = None
                 if past_date:
+                    existing["user_time"] = None
+                    existing["computed_minutes"] = None
                     existing["past_date"] = True
                 existing["updated_at"] = cur
                 return dict(existing)

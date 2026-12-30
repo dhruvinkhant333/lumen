@@ -118,6 +118,7 @@ def get_system_health(config: Config) -> dict[str, Any]:
         _NVIDIA_QUERY_BASIC,
         _NVIDIA_QUERY_EXT,
         build_throttle_guidance,
+        is_gpu_throttled,
         parse_nvidia_smi_line,
         read_linux_power_state,
     )
@@ -157,8 +158,8 @@ def get_system_health(config: Config) -> dict[str, Any]:
             platform_profile=platform_profile,
         )
         guidance = build_throttle_guidance(snap)
-        # P8 is normal NVIDIA idle power-saving; flag throttle only on P5, active power/thermal flags, or low mem clock while active.
-        throttled = pstate == "P5" or bool(reasons) or (pstate != "P8" and mem_clk is not None and mem_clk <= 810)
+        # P8 is normal NVIDIA idle power-saving; ignore benign sw_power_cap when P0 is boosting normally.
+        throttled = is_gpu_throttled(snap)
         state_label = "throttled" if throttled else ("idle" if pstate == "P8" else "active")
         warning = guidance[0] if (throttled and guidance) else (
             "GPU throttled/low-clock (P5 or <=810 MHz memory clock while active)." if throttled else ""

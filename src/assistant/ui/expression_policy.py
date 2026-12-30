@@ -50,11 +50,14 @@ _REPLY_EMOJI_RE = re.compile(
 )
 _META_LEAK_RE = re.compile(r"\s*\([^)]*(?:no\s+emoji|per\s+your\s+rules|emoji\w*\s+allowed)[^)]*\)", re.IGNORECASE)
 _CODE_SPAN_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
-_UNKNOWN_BRACKET_TAG_RE = re.compile(r"(?<!\w)\[[a-z][a-z0-9]*(?:[_ ][a-z][a-z0-9]*){0,2}\](?!\()")
+_UNKNOWN_BRACKET_TAG_RE = re.compile(
+    r"(?<!\w)\[[a-z][a-z0-9]*(?:[_ ][a-z][a-z0-9]*){0,2}"
+    r"(?:\s*,\s*[a-z][a-z0-9]*(?:[_ ][a-z][a-z0-9]*){0,2}){0,4}\](?!\()"
+)
 
 
 def strip_unregistered_bracket_tags(text: str) -> str:
-    """Strip unknown lowercase/snake_case stage-direction tags outside code and citations."""
+    """Strip unknown lowercase/snake_case (and comma-separated) stage-direction tags outside code and citations."""
     raw = str(text or "")
     if "[" not in raw:
         return raw
@@ -69,7 +72,8 @@ def strip_unregistered_bracket_tags(text: str) -> str:
             cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
             cleaned = re.sub(r"[ \t]+([,.;!?])", r"\1", cleaned)
             out.append(cleaned)
-    return "".join(out)
+    joined = "".join(out)
+    return joined.lstrip(" \t") if not raw[:1].isspace() else joined
 
 
 def _clean_assistant_reply(text: str) -> str:

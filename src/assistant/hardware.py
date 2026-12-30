@@ -228,14 +228,54 @@ def probe_hardware(*, run_cmd: CmdRunner | None = None) -> HardwareSnapshot:
     )
 
 
+def _pstate_num(pstate: str | None) -> int | None:
+    m = re.match(r"^P(\d+)$", str(pstate or "").strip().upper())
+    return int(m.group(1)) if m else None
+
+
+def _is_boost_healthy(snapshot: HardwareSnapshot) -> bool:
+    """Return True when laptop RTX GPU is boosting normally in P0 despite benign sw_power_cap."""
+    pstate = (snapshot.pstate or "").upper()
+    mem_clk = snapshot.mem_clock_mhz
+    return (
+        pstate == "P0"
+        and mem_clk is not None
+        and mem_clk >= 5000
+        and (snapshot.gpu_temp_c is None or snapshot.gpu_temp_c < 80)
+    )
+
+
+def is_gpu_throttled(snapshot: HardwareSnapshot) -> bool:
+    """Return True only on real thermal, power-brake, or downclock throttling (not benign P0 sw_power_cap)."""
+    if not snapshot.gpu_detected:
+        return False
+    reasons = set(snapshot.throttle_reasons or ())
+    pstate = (snapshot.pstate or "").upper()
+    pnum = _pstate_num(pstate)
+    mem_clk = snapshot.mem_clock_mhz
+    if "hw_thermal" in reasons or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 85):
+        return True
+    if "hw_power_brake" in reasons:
+        return True
+    if pstate == "P5" or (pstate != "P8" and pnum is not None and pnum >= 5):
+        return True
+    if pstate != "P8" and mem_clk is not None and mem_clk <= 1000:
+        return True
+    if "sw_power_cap" in reasons and not _is_boost_healthy(snapshot):
+        return True
+    return False
+
+
 def build_throttle_guidance(snapshot: HardwareSnapshot) -> list[str]:
     """Return read-only, OS-safe throttle guidance (never suggests VBIOS flashing or unsafe overrides)."""
     if not snapshot.gpu_detected:
         return []
     reasons = set(snapshot.throttle_reasons or ())
     pstate = (snapshot.pstate or "").upper()
-    low_clk_active = pstate != "P8" and snapshot.mem_clock_mhz is not None and snapshot.mem_clock_mhz <= 810
-    p5_locked = pstate == "P5" or low_clk_active
+    pnum = _pstate_num(pstate)
+    low_clk_active = pstate != "P8" and snapshot.mem_clock_mhz is not None and snapshot.mem_clock_mhz <= 1000
+    p5_locked = pstate == "P5" or (pstate != "P8" and pnum is not None and pnum >= 5) or low_clk_active
+    real_sw_cap = "sw_power_cap" in reasons and not _is_boost_healthy(snapshot)
 
     tips: list[str] = []
     if "hw_thermal" in reasons or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 85):
@@ -243,7 +283,7 @@ def build_throttle_guidance(snapshot: HardwareSnapshot) -> list[str]:
         tips.append(f"GPU thermal slowdown active ({temp_str}) — improve cooling/airflow and clear vents.")
     if "hw_power_brake" in reasons or snapshot.ac_online is False:
         tips.append("Running on reduced power/battery — plug the AC adapter in firmly for full GPU clocks.")
-    if "sw_power_cap" in reasons or p5_locked:
+    if real_sw_cap or p5_locked:
         prof = snapshot.platform_profile or "unknown"
         tips.append(
             f"GPU power cap or P5 low-clock detected (profile={prof}) — keep the AC charger connected, "
