@@ -2,6 +2,7 @@
 // Arms strictly lowered: leftUpperArm.z=-drop, rightUpperArm.z=+drop (1.12..1.28 rad); Y-only elbow flex.
 
 import * as THREE from "three";
+import { VrmaClipManager, resolveGestureName } from "./vrm_vrma.js";
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -34,68 +35,62 @@ export class VRMMotionController {
     this._greetTimer = 0; this._reactTimer = 0; this._headTilt = 0; this._headPitch = 0; this._headYaw = 0; this._exprBounce = 0; this._mouth = 0;
     this._closeup = false; this._lookAtUser = false; this._roomMode = false; this._portraitMode = false; this._typing = false;
     this._clips = new Map(); this._actions = new Map(); this._mixer = null; this._curAction = null; this._curKey = "";
+    this._vrma = new VrmaClipManager(CROSSFADE_S);
     this._nextGlance = 2.6 + Math.random() * 2.4;
     this._glanceYaw = 0.22; this._glancePitch = -0.06; this._baseHipsY = null;
   }
 
-  registerClip(state, clip) {
-    const key = String(state || "").toLowerCase();
+  registerClip(state, clip, opts = {}) {
+    const key = resolveGestureName(state);
     if (!key || !clip) return;
     this._clips.set(key, clip);
+    this._vrma.registerClip(key, clip, opts);
     if (this._mixer) this._actions.set(key, this._mixer.clipAction(clip));
   }
-  hasCustomClip(state) { return this._clips.has(String(state || "").toLowerCase()); }
-  hasActiveClip() { return Boolean(this._curAction && this._curKey); }
-  getClip(state) { return this._clips.get(String(state || "").toLowerCase()) || null; }
-  playClipByStem(stem) {
-    const key = String(stem || "").toLowerCase().replace(/\.vrma$/i, "");
-    if (!key || !this._clips.has(key) || !this._mixer) return false;
+  hasCustomClip(state) { const k = resolveGestureName(state); return Boolean(this._clips.has(k) || this._vrma.hasClip(k)); }
+  hasActiveClip() { return Boolean(this._vrma.hasActiveClip() || (this._curAction && this._curKey)); }
+  getClip(state) { const k = resolveGestureName(state); return this._clips.get(k) || this._vrma.getClip(k) || null; }
+  playClipByStem(stem, opts = {}) {
+    const key = resolveGestureName(stem);
+    if (!key || (!this._clips.has(key) && !this._vrma.hasClip(key)) || !this._mixer) return false;
+    if (this._vrma.play(key, { fadeDuration: CROSSFADE_S, ...opts })) { this._curKey = this._vrma.activeName(); this._curAction = this._vrma.getMixer()?.clipAction?.(this.getClip(key)) || null; return true; }
     const act = this._actions.get(key) || this._mixer.clipAction(this._clips.get(key));
     this._actions.set(key, act);
     if (this._curAction && this._curAction !== act) this._curAction.fadeOut(CROSSFADE_S);
     act.reset().fadeIn(CROSSFADE_S).play(); this._curAction = act; this._curKey = key;
     return true;
   }
+  playGesture(gesture) {
+    const key = resolveGestureName(gesture);
+    if (!key || key === "idle") return false;
+    if (this._vrma.hasClip(key)) return this.playClipByStem(key, { loop: false });
+    if (key === "wave") { this.triggerGreeting(1.6); return false; }
+    if (key === "nod" || key === "think") { this.triggerReaction(1.8); return false; }
+    return false;
+  }
   async loadVrmaClips(entityId, vrm) {
     if (!vrm?.scene || !entityId) return 0;
-    this._mixer = this._mixer || new THREE.AnimationMixer(vrm.scene);
-    let wanted = [];
-    try {
-      const res = await fetch(`/api/entities/${encodeURIComponent(entityId)}/animations`, { cache: "no-store" });
-      if (!res.ok) return 0;
-      const files = (await res.json())?.animations;
-      wanted = Array.isArray(files) ? files.filter((f) => typeof f === "string" && /^[a-z0-9_-]+\.vrma$/i.test(f)) : [];
-    } catch (_e) { return 0; }
-    if (!wanted.length) return 0;
-    let GLTFLoader, VRMAnimationLoaderPlugin, createVRMAnimationClip;
-    try {
-      const [gMod, aMod] = await Promise.all([import("three/addons/loaders/GLTFLoader.js"), import("@pixiv/three-vrm-animation")]);
-      GLTFLoader = gMod.GLTFLoader; VRMAnimationLoaderPlugin = aMod.VRMAnimationLoaderPlugin; createVRMAnimationClip = aMod.createVRMAnimationClip;
-    } catch (_e) { return 0; }
-    if (!GLTFLoader || !VRMAnimationLoaderPlugin || !createVRMAnimationClip) return 0;
-    const loader = new GLTFLoader();
-    loader.register((parser) => new VRMAnimationLoaderPlugin(parser));
-    let loaded = 0;
-    for (const file of wanted) {
-      try {
-        const url = `/api/entities/${encodeURIComponent(entityId)}/animations/${encodeURIComponent(file)}`;
-        const gltf = await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
-        const anim = gltf.userData?.vrmAnimations?.[0];
-        const clip = anim ? createVRMAnimationClip(anim, vrm) : null;
-        if (clip) { this.registerClip(file.slice(0, -5).toLowerCase(), clip); loaded += 1; }
-      } catch (_e) {}
-    }
+    this._mixer = this._vrma.attach(vrm) || this._mixer || new THREE.AnimationMixer(vrm.scene);
+    // Delegates GLTFLoader + VRMAnimationLoaderPlugin/createVRMAnimationClip + fallback retargeting.
+    const loaded = await this._vrma.loadForEntity(entityId, vrm);
+    for (const [k, clip] of this._vrma._clips.entries()) this._clips.set(k, clip);
     return loaded;
+  }
+  dispose() {
+    this._vrma.dispose();
+    this._clips.clear(); this._actions.clear();
+    this._mixer = null; this._curAction = null; this._curKey = "";
   }
 
   _pickClipKey(activeState) {
+    if (this._vrma.isOneShotActive()) return this._vrma.activeName();
     const seated = this._posture === "at_desk" || this._posture === "seated_relaxed";
     const cands = this._posture === "walk" ? ["walk"]
       : activeState === "greeting" ? ["wave", "greeting"]
       : activeState === "speaking" ? ["talk", "speaking"]
       : activeState === "thinking" ? ["think", "thinking"]
       : seated ? ["sit", "idle"] : ["idle"];
-    return cands.find((k) => this._clips.has(k)) || "";
+    return cands.find((k) => this._clips.has(k) || this._vrma.hasClip(k)) || "";
   }
 
   setState(next) { const s = String(next || "idle").toLowerCase(); if (s === "greeting") this.triggerGreeting(); else this._state = STATES.has(s) ? s : "idle"; }
@@ -124,12 +119,17 @@ export class VRMMotionController {
 
     const clipKey = this._pickClipKey(activeState);
     if (clipKey && this._mixer) {
-      if (clipKey !== this._curKey) this.playClipByStem(clipKey);
-      this._mixer.update(step);
-      if (head) head.rotation.z = lerp(head.rotation.z, this._headTilt, clamp(step * 6.0, 0.05, 0.4));
-      return;
+      if (!this._vrma.isOneShotActive() && clipKey !== this._curKey) this.playClipByStem(clipKey);
+      this._vrma.update(step);
+      this._curKey = this._vrma.activeName();
+      if (this._vrma.hasActiveClip()) {
+        if (head) head.rotation.z = lerp(head.rotation.z, this._headTilt, clamp(step * 6.0, 0.05, 0.4));
+        const ch = bone("chest");
+        if (ch) ch.rotation.x += Math.sin(this._t * 1.55) * 0.014;
+        return;
+      }
     }
-    if (this._curAction) { this._curAction.fadeOut(CROSSFADE_S); this._curAction = null; this._curKey = ""; }
+    if (this._curAction || this._vrma.hasActiveClip()) { this._vrma.releaseToProcedural(CROSSFADE_S); this._curAction = null; this._curKey = ""; }
     if (this.hasCustomClip(activeState)) return;
 
     const base = POSTURE_BASES[this._posture] || POSTURE_BASES.at_desk;

@@ -150,12 +150,14 @@ class UIBridge:
         return {"ok": True, "cancelled": bool(was_active or killed > 0)}
 
     def interrupt_speaking(self) -> dict[str, Any]:
-        from assistant.voice.audio import stop_active_playback
+        from assistant.voice.audio import cancel_playback
         with self.lock:
             self.playback_gen += 1
             self.stop_speaking_event.set()
+            streamer = self._active_streamer
+            self._active_streamer = None
             self.state = "LISTENING"
-        killed = stop_active_playback()
+        killed = cancel_playback(self.stop_speaking_event, streamer=streamer)
         if (emit := getattr(self.tl, "emit", None)) is not None:
             emit("mouth", {"level": 0.0})
             emit("state", {"state": "LISTENING"})

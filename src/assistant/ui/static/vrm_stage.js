@@ -444,6 +444,7 @@ export class VRMStage {
   }
   registerMotionClip(state, clip) { this._motion.registerClip(state, clip); }
   playAnimationClip(stem) { return this._motion.playClipByStem ? this._motion.playClipByStem(stem) : false; }
+  playGesture(gesture) { return this._motion.playGesture ? this._motion.playGesture(gesture) : false; }
   getViewMode() { return this._viewMode; }
 
   setViewMode(mode, opts = {}) {
@@ -982,6 +983,7 @@ export class VRMStage {
     this._renderMode = "2d"; this._editMode = false; this._pinMode = false; this._syncPointerEvents();
     window.removeEventListener("resize", this._onResize);
     document.removeEventListener("visibilitychange", this._onVis);
+    if (this._motion && typeof this._motion.dispose === "function") this._motion.dispose();
     this._clearWorld();
     if (this._renderer) { this._renderer.dispose(); this._renderer = null; }
     this._scene = this._camera = this._vrm = this._faceFill = null;

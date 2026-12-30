@@ -72,6 +72,8 @@ def _check_gpu(cfg: Config) -> dict[str, Any]:
 
 
 def _check_voice(cfg: Config) -> list[dict[str, Any]]:
+    from assistant.voice.vad import DEFAULT_VAD_MODEL_REL, detect_pipewire_aec, evaluate_barge_in_gate
+
     k_model, k_voices = Path(cfg.voice_kokoro_model_path), Path(cfg.voice_kokoro_voices_path)
     k_model = k_model if k_model.is_absolute() else cfg.workspace_root / k_model
     k_voices = k_voices if k_voices.is_absolute() else cfg.workspace_root / k_voices
@@ -80,10 +82,23 @@ def _check_voice(cfg: Config) -> list[dict[str, Any]]:
     audio = detect_audio_backend(which_fn=shutil.which)
     audio_ready = bool(audio["record_tool"] and audio["play_tool"])
     audio_detail = f"backend={audio['backend']}, rec={audio['record_tool'] or 'none'}, play={audio['play_tool'] or 'none'}, stream={audio['stream_tool'] or 'wav-fallback'}"
+    vad_model = cfg.workspace_root / DEFAULT_VAD_MODEL_REL
+    ort_ok = importlib.util.find_spec("onnxruntime") is not None
+    vad_backend = "silero_onnx" if (vad_model.is_file() and ort_ok) else "energy_fallback"
+    gate = evaluate_barge_in_gate(cfg)
+    aec = detect_pipewire_aec()
+    vad_status = "WARN" if gate["blocked_reason"] == "speaker_aec_experimental_required" else "PASS"
+    vad_state = "on" if gate["enabled"] else ("blocked" if gate["blocked_reason"] == "speaker_aec_experimental_required" else "off")
+    vad_detail = (
+        f"barge_in={vad_state} (mode={gate['mode']}), vad={vad_backend} "
+        f"(model={'present' if vad_model.is_file() else 'optional/absent'}, ort={ort_ok}), "
+        f"pipewire_aec={'available' if aec['available'] else 'absent'} ({aec['detail']})"
+    )
     return [
         _item("Kokoro ONNX", "PASS" if kokoro_ok else "WARN", "model + voices ready" if kokoro_ok else f"missing {k_model.name}/{k_voices.name}"),
         _item("Whisper small.en", "PASS" if whisper_small else "WARN", f"small.en cached={whisper_small}, pkg={importlib.util.find_spec('faster_whisper') is not None}"),
         _item("PipeWire audio", "PASS" if audio_ready else "WARN", audio_detail),
+        _item("VAD / Barge-in", vad_status, vad_detail),
     ]
 
 
@@ -169,6 +184,13 @@ def run_diagnostics(*, strict: bool = False) -> dict[str, Any]:
     checks.append(_check_knowledge(cfg))
     mcp_detail = f"enabled ({len(cfg.mcp_servers)} server(s))" if cfg.mcp_enabled else "disabled (opt-in)"
     checks.append(_item("MCP stdio", "PASS", mcp_detail))
+    from assistant.memory.sleep_agent import sleep_agent_status
+    sa = sleep_agent_status(cfg)
+    sa_detail = (
+        f"enabled (idle={sa['idle_minutes']}m, min_conf={sa['min_confidence']:.2f}, pending={sa['pending_count']})"
+        if sa["enabled"] else "disabled (opt-in)"
+    )
+    checks.append(_item("SleepAgent curator", "PASS", sa_detail))
     return {
         "ok": not any(c["status"] == "FAIL" and c.get("critical") for c in checks),
         "strict": strict,

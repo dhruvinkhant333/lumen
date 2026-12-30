@@ -622,6 +622,11 @@ def get_settings(self) -> dict[str, Any]:
             "kokoro_voices": list(KOKORO_VOICES),
             "kokoro_available": kokoro_available(self.cfg),
             "thinking_fillers": bool(self.thinking_fillers),
+            "barge_in_enabled": bool(self.cfg.voice_barge_in_enabled),
+            "barge_in_mode": self.cfg.voice_barge_in_mode,
+            "speaker_aec_experimental": bool(self.cfg.voice_speaker_aec_experimental),
+            "vad_threshold": float(self.cfg.voice_vad_threshold),
+            "vad_min_speech_ms": int(self.cfg.voice_vad_min_speech_ms),
         },
         "stt": {
             "model": self.cfg.whisper_model,
@@ -804,7 +809,24 @@ def status(self) -> dict[str, Any]:
         "entities": wp["entities"],
         "pending": pub_p, "pending_confirmation": pub_p, "has_avatar": self.avatar_file() is not None, "last_voice": lv,
         "persona": {"name": ent["name"], "user_name": self.cfg.persona_user_name, "gender": ent.get("gender", self.cfg.persona_gender), "id": ent["id"]},
-        "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": eff_prov_s, "configured_provider": vc.voice_provider, "model": model_str, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
+        "voice": {
+            "ready": rec_ok and play_ok and stt_ok and tts_ok,
+            "pw_record": rec_ok,
+            "pw_play": play_ok,
+            "stt": stt_ok,
+            "tts": tts_ok,
+            "provider": eff_prov_s,
+            "configured_provider": vc.voice_provider,
+            "model": model_str,
+            "single_voice": self.cfg.voice_single_voice,
+            "length_scale": self.cfg.voice_length_scale,
+            "rate": rate_str,
+            "barge_in_enabled": bool(self.cfg.voice_barge_in_enabled),
+            "barge_in_mode": self.cfg.voice_barge_in_mode,
+            "speaker_aec_experimental": bool(self.cfg.voice_speaker_aec_experimental),
+            "vad_threshold": float(self.cfg.voice_vad_threshold),
+            "vad_min_speech_ms": int(self.cfg.voice_vad_min_speech_ms),
+        },
         "features": {"worlds_3d": bool(self.cfg.feature_worlds_3d)},
         "ui": {"theme": self.cfg.ui_theme, "layout": self.cfg.ui_layout, "presence": self.cfg.ui_presence, "stage_mode": self.cfg.ui_stage_mode, "language": self.cfg.ui_language},
     }
@@ -1025,9 +1047,11 @@ def get_capabilities(self) -> dict[str, Any]:
     vc, _skip = _entity_voice_cfg(self.cfg, ent)
     eff_prov = _resolve_tts_provider(vc, "en")
     anims = self.life.entities.list_animations(ent["id"])
+    clips = self.life.entities.list_animation_clips(ent["id"]) if hasattr(self.life.entities, "list_animation_clips") else []
     return {
         "entity_id": ent["id"],
         "animations": anims,
+        "animation_clips": clips,
         "tts_provider": eff_prov,
         "stt_model": self.cfg.whisper_model,
         "stage_mode": self.cfg.ui_stage_mode,
@@ -1361,6 +1385,34 @@ def get_mcp_status(self) -> dict[str, Any]:
     """Return read-only MCP stdio status without exposing env vars or secrets."""
     from assistant.actions.tools import get_mcp_manager
     return get_mcp_manager(self.cfg).status_payload()
+
+
+def get_memory_proposals(self) -> dict[str, Any]:
+    """Return SleepAgent enabled status and reviewable pending memory proposals."""
+    from assistant.memory.sleep_agent import SleepAgent, sleep_agent_status
+    st = sleep_agent_status(self.cfg)
+    proposals = SleepAgent(self.cfg).list_proposals(status="pending", limit=st["max_proposals"]) if self.cfg.memory_db_path.is_file() else []
+    return {
+        "ok": True,
+        "enabled": st["enabled"],
+        "config": st,
+        "proposals": proposals,
+    }
+
+
+def run_memory_proposals(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Run a manual SleepAgent dry-run/staging curation pass (never mutates live memories)."""
+    from assistant.memory.sleep_agent import SleepAgent
+    dry_run = bool(body.get("dry_run", True))
+    res = SleepAgent(self.cfg).run_curation_pass(dry_run=dry_run, require_idle=False)
+    return 200, res
+
+
+def review_memory_proposal(self, proposal_id: int, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Approve or reject a single pending SleepAgent proposal (CSRF enforced by handler)."""
+    from assistant.memory.sleep_agent import SleepAgent
+    decision = str(body.get("decision") or "").strip().lower()
+    return SleepAgent(self.cfg).review_proposal(int(proposal_id), decision)
 
 
 def upload_entity_asset(self, entity_id: str, filename: str, data: bytes) -> tuple[int, dict[str, Any]]:
