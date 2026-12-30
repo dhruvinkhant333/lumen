@@ -52,7 +52,7 @@ class TestMilestone5A(unittest.TestCase):
             "## Security\nBlocks symlinks and secrets.\n",
             encoding="utf-8",
         )
-        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root]) as kb:
+        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root], semantic_enabled=False) as kb:
             stats = kb.index_path(self.root)
             self.assertEqual(stats["indexed"], 2)
             self.assertEqual(stats["skipped"], 0)
@@ -70,7 +70,7 @@ class TestMilestone5A(unittest.TestCase):
         b = self.root / "b.txt"
         a.write_text("alpha topic", encoding="utf-8")
         b.write_text("beta topic", encoding="utf-8")
-        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root]) as kb:
+        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root], semantic_enabled=False) as kb:
             s1 = kb.index_path(self.root)
             self.assertEqual((s1["indexed"], s1["skipped"], s1["removed"]), (2, 0, 0))
             s2 = kb.index_path(self.root)
@@ -88,7 +88,7 @@ class TestMilestone5A(unittest.TestCase):
         (self.root / "secret.txt").write_text("topsecret token\n", encoding="utf-8")
         (self.root / "ok.md").write_text("# Safe\nPublic note.\n", encoding="utf-8")
 
-        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root]) as kb:
+        with KnowledgeIndex(self.cfg.knowledge_db_path, [self.root], semantic_enabled=False) as kb:
             stats = kb.index_path(self.root)
             self.assertEqual(stats["indexed"], 1)
             self.assertEqual(kb.search("leaked"), [])
