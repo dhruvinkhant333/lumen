@@ -179,7 +179,7 @@ class Milestone12ATests(unittest.TestCase):
     def test_static_ui_audit_portrait_focus_and_no_external_urls(self) -> None:
         url_re = re.compile(r"https?://", re.IGNORECASE)
         pres = (STATIC_DIR / "presence.js").read_text(encoding="utf-8")
-        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_lighting.js").read_text(encoding="utf-8")
         motion = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
         settings = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")

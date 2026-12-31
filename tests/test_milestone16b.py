@@ -66,6 +66,11 @@ class TestMilestone16B(unittest.TestCase):
             code, stage_js = _http_get(f"{base}/static/vrm_stage.js")
             self.assertEqual(code, 200)
             self.assertIsNone(re.search(r"https?://", stage_js, re.IGNORECASE))
+            for rel in ("vrm_expressions.js", "vrm_lighting.js", "vrm_input.js"):
+                c_sub, sub_js = _http_get(f"{base}/static/{rel}")
+                self.assertEqual(c_sub, 200, rel)
+                self.assertIsNone(re.search(r"https?://", sub_js, re.IGNORECASE), rel)
+                stage_js += "\n" + sub_js
             for tok in (
                 'from "./vrm_camera.js"',
                 "castShadow = false",

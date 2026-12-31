@@ -223,7 +223,10 @@ class TestV123AvatarControls(unittest.TestCase):
     def test_js_controls_no_bone_fight_no_innerhtml_and_budgets(self) -> None:
         motion_js = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
         vrma_js = (STATIC_DIR / "vrm_vrma.js").read_text(encoding="utf-8")
-        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage_js = "\n".join(
+            (STATIC_DIR / n).read_text(encoding="utf-8")
+            for n in ("vrm_stage.js", "vrm_expressions.js", "vrm_lighting.js", "vrm_input.js")
+        )
         media_js = (STATIC_DIR / "media_controls.js").read_text(encoding="utf-8")
         settings_js = (STATIC_DIR / "settings.js").read_text(encoding="utf-8")
 

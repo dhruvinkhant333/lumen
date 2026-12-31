@@ -401,7 +401,7 @@ class Milestone11B1Tests(unittest.TestCase):
         self.assertEqual(infer_expression("Hmm, ruko ek second"), "thinking")
         self.assertNotEqual(infer_expression("Sure."), "neutral")
 
-        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         css = (STATIC_DIR / "layout.css").read_text(encoding="utf-8")
         self.assertIn("ROOM_CAM = { camZMul: 4.55", stage)
         self.assertIn("CLOSEUP_CAM = { camZMul: 0.90", stage)
