@@ -1,5 +1,7 @@
 // Unified Settings controller (Glass, Worlds + Edit Scene, Assistant + App Permissions Modal).
 
+import { createStudioController } from "./media_controls.js";
+
 const GLASS_DEFAULTS = { panelOpacity: 36, glassBlur: 18, bubbleOpacity: 56, textOpacity: 100 };
 const GLASS_STORAGE_KEY = "companion_glass";
 
@@ -94,6 +96,12 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   let voiceSyncEnabled = true;
   try { voiceSyncEnabled = localStorage.getItem("companion_voice_sync") !== "false"; } catch (_e) {}
   if (voiceSyncToggle) voiceSyncToggle.checked = voiceSyncEnabled;
+  const studioCtrl = createStudioController({
+    headers,
+    presence,
+    getEntityId: () => assetEntitySelect?.value || lastWorld?.active_speaker || "aria",
+    onUploadFile: (file, eid, statusCb) => uploadAssetFile(file, eid, statusCb),
+  });
 
   function setScanNote(msg, autoClearMs = 4000) {
     clearTimeout(scanNoteTimer);
@@ -248,20 +256,21 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     assetUploadStatus.classList.toggle("is-error", Boolean(isError));
   }
 
-  async function uploadAssetFile(file) {
+  async function uploadAssetFile(file, entityOverride = null, statusCb = setAssetStatus) {
     if (!file) return;
+    const report = typeof statusCb === "function" ? statusCb : setAssetStatus;
     const name = String(file.name || "");
     const low = name.toLowerCase();
     if (!low.endsWith(".vrm") && !low.endsWith(".vrma")) {
-      setAssetStatus("Only .vrm and .vrma files are supported.", true);
+      report("Only .vrm and .vrma files are supported.", true);
       return;
     }
     if (file.size > 50 * 1024 * 1024) {
-      setAssetStatus("File exceeds the 50 MiB limit.", true);
+      report("File exceeds the 50 MiB limit.", true);
       return;
     }
-    const entityId = assetEntitySelect?.value || "aria";
-    setAssetStatus(`Uploading ${name} (${Math.max(1, Math.round(file.size / 1024))} KiB)...`, false);
+    const entityId = entityOverride || assetEntitySelect?.value || "aria";
+    report(`Uploading ${name} (${Math.max(1, Math.round(file.size / 1024))} KiB)...`, false);
     try {
       const tok = headers()["X-Companion-Token"] || "";
       const url = `/api/entities/upload-asset?entity_id=${encodeURIComponent(entityId)}&filename=${encodeURIComponent(name)}`;
@@ -272,13 +281,17 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       });
       const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
       if (!res.ok || !data.ok) {
-        setAssetStatus(data.error || `Upload failed (HTTP ${res.status}).`, true);
+        report(data.error || `Upload failed (HTTP ${res.status}).`, true);
         return;
       }
-      setAssetStatus(`Imported ${data.asset?.path || name}.`, false);
+      report(`Imported ${data.asset?.path || name}.`, false);
       renderEntitiesModal(data);
+      studioCtrl.refresh(entityId);
+      if (data.asset?.kind === "avatar_vrm" && presence?.reloadAvatar) {
+        presence.reloadAvatar(`/api/entities/${encodeURIComponent(entityId)}/avatars/${encodeURIComponent(data.asset.filename)}`, entityId).catch(() => {});
+      }
     } catch (err) {
-      setAssetStatus(`Upload failed: ${err?.message || "network error"}`, true);
+      report(`Upload failed: ${err?.message || "network error"}`, true);
     } finally {
       if (assetFileInput) assetFileInput.value = "";
     }
@@ -650,7 +663,9 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (appsManageBtn) appsManageBtn.addEventListener("click", openAppsModal);
     if (entitiesManageBtn) entitiesManageBtn.addEventListener("click", openEntitiesModal);
     if (entitiesModalClose) entitiesModalClose.addEventListener("click", closeEntitiesModal);
+    studioCtrl.bind();
     if (entitiesModalBackdrop) entitiesModalBackdrop.addEventListener("click", (ev) => { if (ev.target === entitiesModalBackdrop) closeEntitiesModal(); });
+    if (assetEntitySelect) assetEntitySelect.addEventListener("change", () => { if (studioCtrl.isOpen()) studioCtrl.refresh(assetEntitySelect.value); });
     if (assetDropzone && assetFileInput) {
       assetDropzone.addEventListener("click", () => assetFileInput.click());
       assetDropzone.addEventListener("keydown", (ev) => {

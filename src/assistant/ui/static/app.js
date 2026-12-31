@@ -1162,6 +1162,9 @@ async function sendChat(message, opts = {}) {
         scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       } else if (ev === "expression_beats") {
         if (!voicePending) scheduleSilentBeats(data.beats || []);
+      } else if (ev === "gesture") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
+        if (data.gesture) AriaPresence.playGesture(data.gesture);
       } else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "audio_start") {
         clearBeatTimers();
@@ -1220,6 +1223,7 @@ async function sendChat(message, opts = {}) {
         if (data.life) applyLifeSnapshot(data.life);
         if (data.entities) applyEntitiesHud(data.entities, data.active_speaker);
       } else if (ev === "token") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
         if (data.replay) {
           isReplay = true;
           assistant.body.textContent = "Speaking...";
@@ -1246,6 +1250,7 @@ async function sendChat(message, opts = {}) {
         assistant.wrap.className = "bubble error";
         assistant.body.textContent = data.message || "Error.";
       } else if (ev === "done") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
         if (data.lang) turnLang = data.lang;
         if (data.vibe) turnVibe = data.vibe;
         if (data.cancelled) {
@@ -1433,6 +1438,10 @@ async function stopVoiceStream() {
       else if (ev === "expression_showcase") {
         scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       }
+      else if (ev === "gesture") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
+        if (data.gesture) AriaPresence.playGesture(data.gesture);
+      }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
         lastTranscript = data.text || "";
@@ -1472,6 +1481,7 @@ async function stopVoiceStream() {
         if (data.life) applyLifeSnapshot(data.life);
         if (data.entities) applyEntitiesHud(data.entities, data.active_speaker);
       } else if (ev === "token") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
         if (!assistant) assistant = addBubble("assistant", "");
         fullText += data.text || "";
         if (!voicePending && audioStarted && !revealed) {
@@ -1486,6 +1496,7 @@ async function stopVoiceStream() {
         target.wrap.className = "bubble error";
         target.body.textContent = data.message || "Voice error.";
       } else if (ev === "done") {
+        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
         AriaPresence.setAudioLevel(0);
         if (data.cancelled) {
           AriaPresence.setVisemes([]);

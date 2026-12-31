@@ -43,6 +43,7 @@ from assistant.ui.expression_policy import (
     _strip_expr_global,
     _strip_expr_stream,
     infer_expression,
+    resolve_gesture,
     parse_turn_directives,
     strip_unregistered_bracket_tags,
 )
@@ -1131,27 +1132,37 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         req_expr_note = (
             " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
             if is_showcase else (
-                f' Your avatar IS currently displaying the "{req_expr}" facial expression on screen. '
-                "React naturally in 1 fresh short sentence without reusing wording from your previous reply — never say your face is not animated."
+                f' Your avatar IS currently displaying the "{req_expr}" facial expression on screen right now. '
+                "React playfully to making that exact face in 1 fresh short sentence without reusing wording from your previous reply — never say your face is not animated or that something went off track."
                 if req_expr else ""
             )
         )
-        gesture_stem = (match_gesture_stem(effective_msg) or match_gesture_stem(message)) if is_unrigged else None
+        gesture_stem = match_gesture_stem(effective_msg) or match_gesture_stem(message)
+        installed_clips = self.life.entities.list_animation_clips(ent_id) if (gesture_stem or is_unrigged or req_expr) else []
+        enabled_clips = [c for c in installed_clips if not c.get("disabled")]
+        installed_stems = {str(c.get("stem") or "").lower() for c in enabled_clips}
+        installed_canon = {str(c.get("canonical") or "").lower() for c in enabled_clips}
+        available_gestures = installed_stems | installed_canon
+        resolved_gesture = None
+        if gesture_stem:
+            cand = resolve_gesture(gesture_stem, available=available_gestures)
+            if cand in available_gestures:
+                resolved_gesture = cand
         unrigged_note = ""
-        if is_unrigged:
-            installed_stems = {
-                Path(name).stem.lower().replace("-", "_")
-                for name in self.life.entities.list_animations(ent_id)
-            }
-            if gesture_stem and gesture_stem in installed_stems:
-                # Matching .vrma clip exists on disk — lift the unrigged guard automatically.
-                unrigged_note = ""
-            else:
-                clip_label = (gesture_stem or "that gesture").replace("_", " ")
-                unrigged_note = (
-                    f' Do NOT pretend to do this arm/hand action; the "{clip_label}" gesture clip is NOT loaded on disk yet. '
-                    "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
-                )
+        if resolved_gesture:
+            # Matching enabled .vrma clip exists on disk — trigger it directly and lift any refusal.
+            emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture})
+            label = resolved_gesture.replace("_", " ")
+            unrigged_note = f' Your avatar IS performing the "{label}" animation on screen right now — never claim you lack legs, hands, or cannot do it.'
+        elif is_unrigged:
+            clip_label = (gesture_stem or "that gesture").replace("_", " ")
+            unrigged_note = (
+                f' Do NOT pretend to do this arm/hand action; the "{clip_label}" gesture clip is NOT loaded on disk yet. '
+                "Warmly decline in 1 short sentence — do NOT claim or pretend you are waving, clapping, or doing it."
+            )
+        short_words = len(str(effective_msg or message or "").strip().split())
+        if (resolved_gesture or req_expr) and 0 < short_words <= 3:
+            unrigged_note += " Reply in 1 playful short sentence ending with a period (no tacked-on question)."
         turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
         if slot_note:
             turn_rule = f"{turn_rule} {slot_note}"
@@ -1329,8 +1340,8 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                             pending_actions.clear(sid)
                         else:
                             pending_actions.ensure_reminder_slot(sid, str(retry_call[1].get("label") or effective_msg))
-                    if not expr_emitted:
-                        turn_expr = infer_expression(reply, message)
+                        if not expr_emitted:
+                            turn_expr = infer_expression(reply, message)
                         self._emit_expression_event(emit, ent_id, turn_expr)
                     memory.add_chat_message(sid, "user", message, entity_id=ent_id); memory.add_chat_message(sid, "assistant", reply, entity_id=ent_id)
                     self._maybe_emit_hint(memory, message, emit)
@@ -1353,6 +1364,10 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                     reply = TRUTH_GUARD_FALLBACK_REPLY
                 else:
                     reply = retry_reply
+            if (resolved_gesture or req_expr) and 0 < short_words <= 3 and "?" in reply:
+                _parts = [s.strip() for s in re.split(r"(?<=[.!])\s+", reply.strip()) if s.strip()]
+                if len(_parts) >= 2 and _parts[-1].endswith("?") and not _parts[0].endswith("?"):
+                    reply = " ".join(s for s in _parts if not s.endswith("?")).strip() or reply
             if not expr_emitted:
                 inferred = infer_expression(reply, message)
                 turn_expr = inferred if inferred != "soft_smile" else vibe["expression_hint"]

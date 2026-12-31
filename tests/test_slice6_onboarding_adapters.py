@@ -163,8 +163,8 @@ class TestSlice6OnboardingAdapters(unittest.TestCase):
             code, res = _post_raw(f"{base}/api/entities/upload-asset?entity_id=aria&filename=MyHero.vrm", gltf, token=tok)
             self.assertEqual(code, 200)
             self.assertTrue(res["ok"])
-            self.assertEqual(res["asset"]["path"], "data/entities/aria/avatar.vrm")
-            saved_vrm = self.cfg.data_dir / "entities" / "aria" / "avatar.vrm"
+            self.assertEqual(res["asset"]["path"], "data/entities/aria/avatars/myhero.vrm")
+            saved_vrm = self.cfg.data_dir / "entities" / "aria" / "avatars" / "myhero.vrm"
             self.assertTrue(saved_vrm.is_file())
             self.assertEqual(saved_vrm.read_bytes(), gltf)
 

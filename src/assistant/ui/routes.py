@@ -137,14 +137,29 @@ DELETE_INT_ROUTES: tuple[tuple[str, str, str], ...] = (
 def _serve_entity(h: Any, parsed: ParseResult, path: str, bridge: Any) -> None:
     if bad_enc(parsed.path): h._json(400, {"error": "Invalid entity path."}); return
     rest = path[len("/api/entities/"):]
+    parts = [p for p in rest.split("/") if p]
+    if len(parts) >= 2 and parts[1] == "avatars":
+        if len(parts) == 2:
+            try:
+                avatars = bridge.life.entities.list_avatars(parts[0])
+                active = bridge.life.entities.active_avatar_name(parts[0])
+            except ValueError: h._json(400, {"error": "Invalid entity id."}); return
+            h._json(200, {"entity_id": parts[0].strip().lower(), "active_avatar": active, "avatars": avatars}); return
+        if len(parts) == 3:
+            try: vf = bridge.life.entities.avatar_vrm_file(parts[0], parts[2])
+            except ValueError: h._json(400, {"error": "Invalid avatar path."}); return
+            if vf is None: h._json(404, {"error": "Avatar not found."}); return
+            h._send(200, "model/gltf-binary", vf.read_bytes()); return
+        h._json(400, {"error": "Invalid avatar path."}); return
     if "/animations" in path:
-        parts = [p for p in rest.split("/") if p]
         if len(parts) == 2 and parts[1] == "animations":
             try:
                 anims = bridge.life.entities.list_animations(parts[0])
                 clips = bridge.life.entities.list_animation_clips(parts[0]) if hasattr(bridge.life.entities, "list_animation_clips") else []
+                prefs = bridge.life.entities.media_prefs(parts[0]) if hasattr(bridge.life.entities, "media_prefs") else {"disabled_animations": [], "disabled_expressions": []}
+                exprs = sorted((bridge.life.entities.load_expressions(parts[0]) or {}).keys())
             except ValueError: h._json(400, {"error": "Invalid entity id."}); return
-            h._json(200, {"entity_id": parts[0].strip().lower(), "animations": anims, "clips": clips}); return
+            h._json(200, {"entity_id": parts[0].strip().lower(), "animations": anims, "clips": clips, "disabled_animations": prefs["disabled_animations"], "disabled_expressions": prefs["disabled_expressions"], "expressions": exprs}); return
         if len(parts) == 3 and parts[1] == "animations":
             try: af = bridge.life.entities.animation_file(parts[0], parts[2])
             except ValueError: h._json(400, {"error": "Invalid animation path."}); return
@@ -244,6 +259,18 @@ def dispatch_upload_asset(h: Any, parsed: ParseResult, bridge: Any) -> None:
 
 def dispatch_post(h: Any, path: str, body: Any, bridge: Any, norm_lang: Callable[..., str], study_modes: Any) -> None:
     if (fn := POST_EXACT.get(path)) is not None: c, d = fn(bridge, body); h._json(c, d); return
+    if path.startswith("/api/entities/") and path.endswith("/avatars/select"):
+        slug = path[len("/api/entities/"):-len("/avatars/select")].strip("/")
+        if bad_enc(path) or ".." in slug or "/" in slug or "\\" in slug:
+            h._json(400, {"ok": False, "error": "Invalid entity id."}); return
+        from assistant.ui.data_routes import select_entity_avatar
+        c, d = select_entity_avatar(bridge, slug, post_dict(body)); h._json(c, d); return
+    if path.startswith("/api/entities/") and path.endswith("/media-prefs"):
+        slug = path[len("/api/entities/"):-len("/media-prefs")].strip("/")
+        if bad_enc(path) or ".." in slug or "/" in slug or "\\" in slug:
+            h._json(400, {"ok": False, "error": "Invalid entity id."}); return
+        from assistant.ui.data_routes import update_entity_media_prefs
+        c, d = update_entity_media_prefs(bridge, slug, post_dict(body)); h._json(c, d); return
     if path.startswith("/api/memory/proposals/") and path.endswith("/review"):
         raw_id = path[len("/api/memory/proposals/"):-len("/review")].strip("/")
         try:

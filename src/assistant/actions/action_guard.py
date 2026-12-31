@@ -200,6 +200,7 @@ _DAYPART_DEFAULT_HOUR = {
 def parse_future_minutes(text: str, now: datetime | None = None) -> int | None:
     """Parse common English future-time expressions into positive minutes from now."""
     raw = str(text or "").strip().lower()
+    raw = re.sub(r"\b([ap])\.m\.?(?!\w)", r"\1m", raw)
     if not raw or _PAST_DATE_RE.search(raw):
         return None
     cur = now if now is not None else datetime.now()

@@ -5,20 +5,50 @@ from __future__ import annotations
 import json, os, re, tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
 ASSET_EXTS = (".vrm", ".vrma")
 MAX_ASSET_BYTES = 50 * 1024 * 1024
 GLTF_MAGIC = b"glTF"
-CANONICAL_ANIMATIONS = ("idle", "wave", "nod", "clap", "think", "sit", "walk", "talk")
-ONE_SHOT_ANIMATIONS = frozenset({"wave", "nod", "clap", "think"})
+CANONICAL_ANIMATIONS = (
+    "idle", "happy_idle", "wave", "wave_both", "clap", "nod", "shake", "think",
+    "laugh", "shrug", "bow", "salute", "surprised", "bashful",
+    "facepalm", "happy", "dance", "hip_hop", "wave_dance", "samba",
+    "uprock", "breakdance", "backflip", "run_flip", "catwalk",
+    "arms_crossed", "weight_shift", "walk", "sit", "talk",
+)
+ONE_SHOT_ANIMATIONS = frozenset({
+    "wave", "wave_both", "clap", "nod", "shake", "think",
+    "laugh", "shrug", "bow", "salute", "surprised", "bashful",
+    "facepalm", "happy", "dance", "hip_hop", "wave_dance", "samba",
+    "uprock", "breakdance", "backflip", "run_flip",
+})
 _ANIMATION_CANON_MAP: dict[str, str] = {
     "idle": "idle", "idle_loop": "idle", "stand": "idle", "breathing": "idle",
     "wave": "wave", "waving": "wave", "wave_hello": "wave", "greet": "wave", "greeting": "wave",
+    "wave_both": "wave_both", "waving_both": "wave_both", "double_wave": "wave_both",
+    "clap": "clap", "clapping": "clap", "applause": "clap", "applaud": "clap",
     "nod": "nod", "nodding": "nod", "yes": "nod",
-    "clap": "clap", "clapping": "clap", "applause": "clap",
+    "shake": "shake", "shake_head": "shake", "head_shake": "shake", "shaking": "shake",
     "think": "think", "thinking": "think", "ponder": "think",
+    "laugh": "laugh", "laughing": "laugh", "giggle": "laugh", "chuckle": "laugh",
+    "shrug": "shrug", "shrugging": "shrug",
+    "bow": "bow", "bowing": "bow",
+    "salute": "salute", "saluting": "salute",
+    "surprised": "surprised", "shock": "surprised", "shocked": "surprised",
+    "bashful": "bashful", "shy": "bashful", "blush": "bashful", "blushing": "bashful", "embarrassed": "bashful",
+    "facepalm": "facepalm", "face_palm": "facepalm",
+    "happy": "happy", "joy": "happy", "joyful": "happy", "excited": "happy",
+    "happy_idle": "happy_idle",
+    "dance": "dance", "dancing": "dance",
+    "hip_hop": "hip_hop", "hiphop": "hip_hop",
+    "wave_dance": "wave_dance", "wavedance": "wave_dance",
+    "samba": "samba", "uprock": "uprock", "breakdance": "breakdance",
+    "backflip": "backflip", "run_flip": "run_flip", "catwalk": "catwalk",
+    "arms_crossed": "arms_crossed", "cross_arms": "arms_crossed", "crossed_arms": "arms_crossed",
+    "weight_shift": "weight_shift", "shift_weight": "weight_shift",
     "sit": "sit", "seated": "sit", "desk": "sit",
     "walk": "walk", "walking": "walk",
     "talk": "talk", "talking": "talk", "speaking": "talk",
@@ -36,7 +66,7 @@ def canonical_animation_name(filename: str) -> str:
     stem = normalize_animation_stem(filename)
     if stem in _ANIMATION_CANON_MAP:
         return _ANIMATION_CANON_MAP[stem]
-    for key in CANONICAL_ANIMATIONS:
+    for key in sorted(CANONICAL_ANIMATIONS, key=len, reverse=True):
         if stem.startswith(f"{key}_"):
             return key
     return stem or "animation"
@@ -299,6 +329,9 @@ def _norm_manifest(slug: str, raw: dict[str, Any], avatar_url: str | None = None
         },
         "avatar_url": avatar_url,
         "has_vrm": bool(has_vrm),
+        "active_avatar": str(raw.get("active_avatar") or "").strip(),
+        "disabled_animations": sorted({normalize_animation_stem(x) for x in (raw.get("disabled_animations") or []) if str(x).strip()}) if isinstance(raw.get("disabled_animations"), list) else [],
+        "disabled_expressions": sorted({str(x).strip().lower().replace("-", "_") for x in (raw.get("disabled_expressions") or []) if str(x).strip()}) if isinstance(raw.get("disabled_expressions"), list) else [],
     }
 
 
@@ -331,7 +364,8 @@ def validate_asset_upload(entity_id: str, filename: str, data: bytes) -> tuple[s
     if len(data) < 12 or data[:4] != GLTF_MAGIC:
         raise ValueError("Invalid glTF binary header; expected a valid .vrm or .vrma file.")
     if ext == ".vrm":
-        return slug, ext, "avatar.vrm"
+        stem = re.sub(r"[^a-z0-9_-]+", "_", Path(raw).stem.lower()).strip("_-")[:48] or "avatar"
+        return slug, ext, f"{stem}.vrm"
     stem = re.sub(r"[^a-z0-9_-]+", "_", Path(raw).stem.lower()).strip("_-")[:48] or "animation"
     return slug, ext, f"{stem}.vrma"
 
@@ -388,8 +422,138 @@ class EntityRegistry:
                 return cand, f"/api/entities/{slug}/avatar"
         return None, None
 
+    def _load_manifest_raw(self, folder: Path) -> dict[str, Any]:
+        manifest = folder / "entity.json"
+        if not manifest.is_file():
+            return {}
+        try:
+            loaded = json.loads(manifest.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _safe_vrm_name(self, filename: str) -> str:
+        raw = str(filename or "").strip()
+        if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+            raise ValueError(f"Invalid avatar filename: '{filename}'.")
+        if Path(raw).suffix.lower() != ".vrm":
+            raise ValueError("Only .vrm avatar files are allowed.")
+        return raw
+
+    def list_avatars(self, entity_id: str) -> list[dict[str, Any]]:
+        """Discover saved .vrm files in avatars/*.vrm plus legacy root *.vrm without renaming."""
+        slug = _valid_slug(entity_id)
+        base = self.entities_dir.resolve()
+        folder = (base / slug).resolve()
+        if not folder.is_relative_to(base) or not folder.is_dir():
+            return []
+        raw = self._load_manifest_raw(folder)
+        found: dict[str, tuple[Path, str]] = {}
+        av_dir = (folder / "avatars").resolve()
+        if av_dir.is_relative_to(folder) and av_dir.is_dir():
+            for p in sorted(av_dir.iterdir()):
+                if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".vrm":
+                    found[p.name] = (p, "avatars")
+        for p in sorted(folder.iterdir()):
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".vrm" and p.name not in found:
+                found[p.name] = (p, "root")
+        active = str(raw.get("active_avatar") or "").strip()
+        if active not in found:
+            active = "avatar.vrm" if "avatar.vrm" in found else (next(iter(sorted(found))) if found else "")
+        out: list[dict[str, Any]] = []
+        for name in sorted(found):
+            path, loc = found[name]
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            out.append({
+                "filename": name,
+                "url": f"/api/entities/{slug}/avatars/{quote(name, safe='')}",
+                "active": name == active,
+                "location": loc,
+                "bytes": size,
+            })
+        return out
+
+    def avatar_vrm_file(self, entity_id: str, filename: str) -> Path | None:
+        slug = _valid_slug(entity_id)
+        safe = self._safe_vrm_name(filename)
+        base = self.entities_dir.resolve()
+        folder = (base / slug).resolve()
+        if not folder.is_relative_to(base) or not folder.is_dir():
+            return None
+        for root in (folder / "avatars", folder):
+            r_res = root.resolve()
+            if not r_res.is_relative_to(folder) or not r_res.is_dir():
+                continue
+            cand = (r_res / safe).resolve()
+            if not cand.is_relative_to(r_res):
+                raise ValueError("Invalid avatar path.")
+            if cand.is_file():
+                return cand
+        return None
+
+    def active_avatar_name(self, entity_id: str) -> str:
+        items = self.list_avatars(entity_id)
+        for it in items:
+            if it["active"]:
+                return str(it["filename"])
+        return ""
+
+    def select_avatar(self, entity_id: str, filename: str) -> dict[str, Any]:
+        slug = _valid_slug(entity_id)
+        safe = self._safe_vrm_name(filename)
+        target = self.avatar_vrm_file(slug, safe)
+        if target is None:
+            raise FileNotFoundError(f"Avatar '{safe}' not found for '{slug}'.")
+        folder = (self.entities_dir.resolve() / slug).resolve()
+        existing = self._load_manifest_raw(folder)
+        existing["active_avatar"] = safe
+        existing["has_vrm"] = True
+        self.save_entity(slug, existing)
+        avatars = self.list_avatars(slug)
+        return {"entity_id": slug, "active_avatar": safe, "avatars": avatars, "avatar_url": f"/api/entities/{slug}/avatars/{quote(safe, safe='')}"}
+
+    def media_prefs(self, entity_id: str) -> dict[str, list[str]]:
+        slug = _valid_slug(entity_id)
+        folder = (self.entities_dir.resolve() / slug).resolve()
+        raw = self._load_manifest_raw(folder) if folder.is_dir() else {}
+        norm = _norm_manifest(slug, raw)
+        return {
+            "disabled_animations": list(norm["disabled_animations"]),
+            "disabled_expressions": list(norm["disabled_expressions"]),
+        }
+
+    def set_media_prefs(
+        self,
+        entity_id: str,
+        *,
+        disabled_animations: list[str] | None = None,
+        disabled_expressions: list[str] | None = None,
+    ) -> dict[str, list[str]]:
+        slug = _valid_slug(entity_id)
+        folder = (self.entities_dir.resolve() / slug).resolve()
+        if not folder.is_relative_to(self.entities_dir.resolve()):
+            raise ValueError(f"Invalid entity id: '{entity_id}'.")
+        existing = self._load_manifest_raw(folder)
+        if disabled_animations is not None:
+            existing["disabled_animations"] = sorted({normalize_animation_stem(x) for x in disabled_animations if str(x).strip()})
+        if disabled_expressions is not None:
+            existing["disabled_expressions"] = sorted({str(x).strip().lower().replace("-", "_") for x in disabled_expressions if str(x).strip()})
+        saved = self.save_entity(slug, existing)
+        return {
+            "disabled_animations": list(saved["disabled_animations"]),
+            "disabled_expressions": list(saved["disabled_expressions"]),
+        }
+
     def vrm_file(self, entity_id: str) -> Path | None:
         slug = _valid_slug(entity_id)
+        active = self.active_avatar_name(slug)
+        if active:
+            hit = self.avatar_vrm_file(slug, active)
+            if hit is not None:
+                return hit
         base = self.entities_dir.resolve()
         folder = (base / slug).resolve()
         if not folder.is_relative_to(base) or not folder.is_dir():
@@ -404,8 +568,8 @@ class EntityRegistry:
         if not folder.is_relative_to(base) or not folder.is_dir():
             return None
         if prefer_vrm:
-            vrm = (folder / "avatar.vrm").resolve()
-            if vrm.is_relative_to(folder) and vrm.is_file():
+            vrm = self.vrm_file(slug)
+            if vrm is not None:
                 return vrm
         path, _url = self._avatar_for(slug, folder)
         return path
@@ -433,6 +597,7 @@ class EntityRegistry:
     def list_animation_clips(self, entity_id: str) -> list[dict[str, Any]]:
         """Return rich .vrma clip manifest entries for an entity."""
         slug = _valid_slug(entity_id)
+        disabled = set(self.media_prefs(slug)["disabled_animations"])
         clips: list[dict[str, Any]] = []
         for name in self.list_animations(slug):
             stem = normalize_animation_stem(name)
@@ -442,6 +607,7 @@ class EntityRegistry:
                 "stem": stem,
                 "canonical": canon,
                 "loop": canon not in ONE_SHOT_ANIMATIONS,
+                "disabled": stem in disabled or canon in disabled,
                 "url": f"/api/entities/{slug}/animations/{name}",
             })
         return clips
@@ -497,7 +663,7 @@ class EntityRegistry:
                     continue
                 if isinstance(raw, dict):
                     _p, av_url = self._avatar_for(slug, child)
-                    has_vrm = (child / "avatar.vrm").is_file()
+                    has_vrm = bool(self.list_avatars(slug))
                     out[slug] = _norm_manifest(slug, raw, avatar_url=av_url, has_vrm=has_vrm)
         if not out:
             for slug, spec in DEFAULT_ENTITIES.items():
@@ -544,24 +710,17 @@ class EntityRegistry:
         folder = (base / slug).resolve()
         if not folder.is_relative_to(base):
             raise ValueError(f"Invalid entity id: '{entity_id}'.")
-        dest = (folder / safe_name) if ext == ".vrm" else (folder / "animations" / safe_name)
+        dest = (folder / "avatars" / safe_name) if ext == ".vrm" else (folder / "animations" / safe_name)
         dest_res = dest.resolve()
         if not dest_res.is_relative_to(folder):
             raise ValueError("Asset path escapes entity directory.")
         _atomic_write_bytes(dest_res, data)
         if ext == ".vrm":
-            manifest = folder / "entity.json"
-            existing: dict[str, Any] = {}
-            if manifest.is_file():
-                try:
-                    loaded = json.loads(manifest.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        existing = loaded
-                except (OSError, json.JSONDecodeError):
-                    existing = {}
+            existing = self._load_manifest_raw(folder)
+            existing["active_avatar"] = safe_name
             existing["has_vrm"] = True
             self.save_entity(slug, existing)
-        rel_path = f"data/entities/{slug}/{safe_name}" if ext == ".vrm" else f"data/entities/{slug}/animations/{safe_name}"
+        rel_path = f"data/entities/{slug}/avatars/{safe_name}" if ext == ".vrm" else f"data/entities/{slug}/animations/{safe_name}"
         return {
             "entity_id": slug,
             "kind": "avatar_vrm" if ext == ".vrm" else "animation_vrma",

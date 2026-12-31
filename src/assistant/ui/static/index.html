@@ -127,10 +127,34 @@
       </div>
     </div>
 
+    <!-- Non-blocking Draggable Avatar Studio Drawer (no dimming backdrop) -->
+    <aside id="studio-drawer" class="studio-drawer glass-panel liquid-glass hidden" role="region" aria-label="Avatar Studio">
+      <div id="studio-drag-handle" class="studio-head" title="Drag to move Studio">
+        <div class="studio-title-wrap">
+          <span class="studio-dot" aria-hidden="true"></span>
+          <span class="studio-title">Studio</span>
+        </div>
+        <div class="studio-head-actions">
+          <button type="button" id="studio-reset-btn" class="studio-mini-btn" title="Reset avatar position and zoom">Reset View</button>
+          <button type="button" id="studio-close-btn" class="icon-btn" title="Close Studio (Esc)" aria-label="Close Studio">×</button>
+        </div>
+      </div>
+      <div class="studio-tabs" role="tablist" aria-label="Studio sections">
+        <button type="button" class="studio-tab active" role="tab" aria-selected="true" data-studio-tab="avatars">Avatars</button>
+        <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="motions">Motions</button>
+        <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="faces">Faces</button>
+      </div>
+      <div id="studio-status" class="studio-status hidden" role="status" aria-live="polite"></div>
+      <div id="studio-content" class="studio-content"></div>
+    </aside>
+
     <!-- Zone A: Ultra-Slim Floating Top Pill (height <= 38px, zero overlap with Aria) -->
     <header id="top-pill" class="presence-hud top-pill glass-panel liquid-glass" aria-label="Presence and controls">
       <span id="brand-dot" class="brand-dot" data-accent="amber" aria-hidden="true"></span>
-      <span id="brand-name" class="brand-name">Aria</span>
+      <button type="button" id="avatar-quick-btn" class="brand-name-btn" title="Quick switch avatar" aria-haspopup="menu" aria-expanded="false" aria-controls="avatar-quick-popover">
+        <span id="brand-name" class="brand-name">Aria</span>
+        <span class="avatar-quick-caret" aria-hidden="true">▾</span>
+      </button>
       <span class="pill-sep" aria-hidden="true">·</span>
       <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
       <span id="life-subtitle" class="stage-badge" title="Stage mode">Portrait</span>
@@ -138,9 +162,11 @@
       <button type="button" id="health-pill" class="health-pill mono" title="Toggle system monitor" aria-expanded="true" aria-controls="monitor-card">Health…</button>
       <span class="hud-sep" aria-hidden="true"></span>
       <button type="button" id="hub-open-btn" class="top-pill-btn hub-btn" title="Open Hub (Ctrl+K)" aria-label="Open Hub" aria-haspopup="dialog" aria-expanded="false" aria-controls="hub-modal">Hub</button>
+      <button type="button" id="studio-open-btn" class="top-pill-btn studio-btn" title="Open Avatar Studio" aria-label="Open Studio" aria-expanded="false" aria-controls="studio-drawer">Studio</button>
       <button type="button" id="new-chat-btn" class="top-pill-btn">New Chat</button>
       <button type="button" id="clean-view-btn" class="top-pill-btn" title="Hide side panels for unobstructed view">Clean View</button>
     </header>
+    <div id="avatar-quick-popover" class="avatar-quick-popover glass-panel liquid-glass hidden" role="menu" aria-label="Quick switch avatar"></div>
 
     <!-- Zone B: Compact Floating System Monitor Glass Tile (top-left) -->
     <aside id="monitor-card" class="monitor-tile glass-panel liquid-glass" aria-label="System monitor">

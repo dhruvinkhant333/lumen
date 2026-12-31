@@ -13,6 +13,7 @@ const STARS = Array.from({ length: 48 }, (_, i) => ({ x: ((i * 73.1) % 100) / 10
 const CLOUDS = Array.from({ length: 5 }, (_, i) => ({ x: i * 0.24, y: 0.16 + (i % 3) * 0.11, w: 0.14 + (i % 3) * 0.04, s: 0.0028 + (i % 2) * 0.0014 }));
 const MOTES = Array.from({ length: 24 }, (_, i) => ({ x: ((i * 37.9) % 100) / 100, y: ((i * 61.3) % 78) / 100, r: 0.9 + (i % 3) * 0.65, vx: 0.004 + (i % 4) * 0.002, p: i * 0.9 }));
 const EXTS = [".webp", ".png", ".jpg", ".jpeg"];
+const THINK_GESTURE_DELAY_MS = 1800;
 
 function findFlatAsset(files, bases) {
   const lower = new Map(files.map((f) => [f.toLowerCase(), f]));
@@ -50,6 +51,7 @@ class PresenceController {
     this._life = { time_slot: "night", scene_id: "cozy_lamp", place_id: "home", anchor_id: "desk", anchor_x: 0.30, anchor_y: 0.72, anchor_scale: 1.0, posture: "seated_alert" };
     this._places = [];
     this._state = "IDLE";
+    this._thinkTimer = null;
     this._theme = "midnight";
     this._stageMode = "portrait";
     this._scenes = [];
@@ -277,15 +279,31 @@ class PresenceController {
       this._occLayer.appendChild(badge);
     }
   }
+  cancelThinkingTimer() {
+    if (this._thinkTimer) { clearTimeout(this._thinkTimer); this._thinkTimer = null; }
+  }
   setState(next) {
     this._state = String(next || "IDLE").toUpperCase();
     if (this._root) this._root.dataset.state = this._state;
+    if (this._state === "THINKING") {
+      if (!this._thinkTimer) {
+        this._thinkTimer = setTimeout(() => {
+          this._thinkTimer = null;
+          if (this._state === "THINKING" && this._vrm?.playGesture) {
+            this._vrm.playGesture("think");
+          }
+        }, THINK_GESTURE_DELAY_MS);
+      }
+    } else {
+      this.cancelThinkingTimer();
+    }
     if (this._vrm) this._vrm.setState(this._state);
     this._applyAssets();
   }
   setTheme(next) { this._theme = next === "warm" ? "warm" : "midnight"; }
   setAudioLevel(level) {
     this._audio = Math.max(0, Math.min(1, Number(level) || 0));
+    if (this._audio > 0.04) this.cancelThinkingTimer();
     if (this._vrm) this._vrm.setAudioLevel(this._audio);
   }
   setVisemes(visemes) {
@@ -308,10 +326,39 @@ class PresenceController {
     if (this._vrm && typeof this._vrm.triggerReaction === "function") this._vrm.triggerReaction(durationMs);
   }
   playAnimationClip(stem) {
+    this.cancelThinkingTimer();
     return this._vrm && typeof this._vrm.playAnimationClip === "function" ? this._vrm.playAnimationClip(stem) : false;
   }
   playGesture(gesture) {
+    this.cancelThinkingTimer();
     return this._vrm && typeof this._vrm.playGesture === "function" ? this._vrm.playGesture(gesture) : false;
+  }
+  async playGestureAsync(gesture) {
+    this.cancelThinkingTimer();
+    if (this._vrm && typeof this._vrm.playGestureAsync === "function") return this._vrm.playGestureAsync(gesture);
+    const ok = this.playGesture(gesture);
+    return ok ? { ok: true, key: gesture } : { ok: false, error: `Could not play ${gesture}.` };
+  }
+  resetPortraitView() {
+    if (this._vrm && typeof this._vrm.resetPortraitView === "function") this._vrm.resetPortraitView();
+  }
+  previewExpression(name) {
+    if (this._vrm && typeof this._vrm.previewExpression === "function") this._vrm.previewExpression(name);
+    else this.setExpression(name, null, { react: false, preview: true });
+  }
+  setMediaPrefs(prefs) {
+    if (this._vrm && typeof this._vrm.setMediaPrefs === "function") this._vrm.setMediaPrefs(prefs);
+  }
+  setVisualStyle(styleName) {
+    if (this._vrm && typeof this._vrm.setVisualStyle === "function") return this._vrm.setVisualStyle(styleName);
+    return styleName || "anime";
+  }
+  getVisualStyle() {
+    return this._vrm && typeof this._vrm.getVisualStyle === "function" ? this._vrm.getVisualStyle() : "anime";
+  }
+  async reloadAvatar(vrmUrl, entityId = "aria") {
+    if (this._vrm && typeof this._vrm.reloadAvatar === "function") return this._vrm.reloadAvatar(vrmUrl, entityId);
+    return false;
   }
   setViewMode(mode, opts = {}) {
     const clean = String(mode || "room").toLowerCase() === "closeup" ? "closeup" : "room";
@@ -666,6 +713,7 @@ class PresenceController {
   }
 
   destroy() {
+    this.cancelThinkingTimer();
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
     if (this._ro) { this._ro.disconnect(); this._ro = null; }
     window.removeEventListener("resize", this._onResize);
