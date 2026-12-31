@@ -547,11 +547,13 @@ def _build_stt_vocab_prompt(self, active_lang: str = "en") -> str:
 
 def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang: str, emit: EmitFn, *, route_fn: Callable[..., Any] | None = None) -> None:
     from assistant.ui.chat_pipeline import (
+        HISTORY_FETCH_LIMIT,
         NO_STAGE_DIRECTION_RULE,
         _dedup_history_for_prompt, _detect_entity_intent, _detect_explicit_app_request,
         _detect_explicit_place_request, _emit_expression_event, _entity_system_prompt,
-        _lang_rule, _vibe_temperature, build_anti_question_note, build_anti_repetition_note,
-        build_prompt_parts, format_local_datetime_note, get_body_director,
+        _lang_rule, _vibe_temperature, assemble_chat_messages, build_anti_question_note,
+        build_anti_repetition_note, build_prompt_parts,
+        format_local_datetime_note, get_body_director,
         guard_explicit_gesture_refusal,
         match_gesture_stem, needs_datetime_grounding, resolve_gesture, resolve_reply_language,
         strip_stage_directions, strip_trailing_filler_question, strip_trailing_question_if_forbidden,
@@ -862,7 +864,11 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             life_part = f"\n\n{life_note}" if life_note else ""
             if self.cfg.feature_worlds_3d and (intent_v["camera"] != "keep" or intent_v["move_place"] or intent_v["move_anchor"]):
                 life_part += "\n\n[Action already done: moved/camera updated. Answer only the user's question directly without repeating move confirmations or refusing.]"
-            history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
+            full_history_v = [
+                {"role": m["role"], "content": m["content"]}
+                for m in memory.recent_chat_messages(session_id=sid, limit=HISTORY_FETCH_LIMIT)
+            ]
+            history = full_history_v[-12:]
             vibe_v = analyze_turn_vibe(effective_v, history, time_slot=str(snap_v.get("time_slot") or "night"))
             voice_vibe_name = vibe_v["vibe"]
             voice_reply_lang = active_lang
@@ -906,15 +912,17 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             voice_think = False if intent_v["speak_mode"] in {"say_exact", "repeat_last"} else (should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet")
             voice_hint_txt = _VOICE_REPLY_HINT
             static_sys_v, dynamic_sys_v = build_prompt_parts(
-                _entity_system_prompt(self.cfg, active_ent, lang="en") + "\n\n" + voice_hint_txt,
+                _entity_system_prompt(self.cfg, active_ent, lang="en"),
                 learn_part=learn_part, life_part=life_part,
                 vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
             )
-            turn_rule_v = _lang_rule("en") + f" {NO_STAGE_DIRECTION_RULE}" + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
+            turn_rule_v = _lang_rule("en") + f" {voice_hint_txt} {NO_STAGE_DIRECTION_RULE}" + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
             dyn_tail_v = dynamic_sys_v.strip()
             trailing_sys_v = f"{dyn_tail_v}\n\n{turn_rule_v}" if dyn_tail_v else turn_rule_v
-            prompt_history_v = _dedup_history_for_prompt(history)
-            msgs = [{"role": "system", "content": static_sys_v}, *prompt_history_v, {"role": "system", "content": trailing_sys_v}, {"role": "user", "content": f"{kb_blk}{effective_v}"}]
+            msgs = assemble_chat_messages(
+                static_sys_v, full_history_v, trailing_sys_v,
+                f"{kb_blk}{effective_v}",
+            )
             v_pipe: Any = None
             v_pipe_audio_sent = False
             v_ttft_ms = -1.0

@@ -24,6 +24,7 @@ from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
 from assistant.ui.body_director import get_body_director
 from assistant.ui.chat_routing import (
+    HISTORY_FETCH_LIMIT,
     NO_STAGE_DIRECTION_RULE,
     STUDY_MODES,
     _ANCHOR_ALIASES,
@@ -55,6 +56,7 @@ from assistant.ui.chat_routing import (
     _short_voice_tool_reply,
     _vibe_temperature,
     _word_overlap,
+    assemble_chat_messages,
     build_anti_question_note,
     build_anti_repetition_note,
     build_prompt_parts,
@@ -306,7 +308,11 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             life_part += "\n\n[Session voice mode DISABLED: reply concisely in text only.]"
         kb_blk, kb_hits = self._kb_hits(effective_msg, reg) if active_ent["kind"] != "pet" else ("", [])
         if kb_hits: emit("kb", {"hits": kb_hits})
-        history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
+        full_history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in memory.recent_chat_messages(session_id=sid, limit=HISTORY_FETCH_LIMIT)
+        ]
+        history = full_history[-12:]
         vibe = analyze_turn_vibe(effective_msg, history, time_slot=str(snap_cur.get("time_slot") or "night"))
         vibe_name = vibe["vibe"]
         vibe_part = f"\n\n{format_vibe_note(vibe)}"
@@ -377,8 +383,10 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         trailing_sys = f"{dyn_tail}\n\n{turn_rule}" if dyn_tail else turn_rule
         attach_tools = active_ent["kind"] != "pet" and should_attach_tools(effective_msg, pending_active=pending_slot is not None)
         ollama_tools = build_ollama_tool_schemas(reg) if attach_tools else []
-        prompt_history = _dedup_history_for_prompt(history)
-        msgs = [{"role": "system", "content": static_sys}, *prompt_history, {"role": "system", "content": trailing_sys}, {"role": "user", "content": f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}"}]
+        msgs = assemble_chat_messages(
+            static_sys, full_history, trailing_sys,
+            f"{kb_blk}{effective_msg}{_lang_inline_tag(active_lang)}",
+        )
         expr_emitted = False
         turn_expr = req_expr or vibe["expression_hint"]
         if is_showcase:
