@@ -109,6 +109,72 @@ def _detect_entity_intent(text: str, life: LifeEngine) -> tuple[str, str, bool] 
     return None
 
 
+HISTORY_FETCH_LIMIT = 64
+HISTORY_PROMPT_MAX_MESSAGES = 24
+HISTORY_EVICT_CHUNK = 8
+
+
+def build_stable_prompt_history(
+    history: list[dict[str, Any]],
+    *,
+    max_messages: int = HISTORY_PROMPT_MAX_MESSAGES,
+    evict_chunk: int = HISTORY_EVICT_CHUNK,
+) -> list[dict[str, str]]:
+    """Return an append-only, KV-cache-friendly prompt history using chunk-aligned eviction.
+
+    Each message is sanitized independently (no cross-turn retroactive mutation or deletion)
+    so Turn N's history prefix matches Turn N+1's byte-for-byte until a full evict_chunk rolls off.
+    """
+    if not history:
+        return []
+    if len(history) <= max_messages:
+        window = history
+    else:
+        chunk = max(2, int(evict_chunk))
+        drop = ((len(history) - max_messages + chunk - 1) // chunk) * chunk
+        window = history[drop:]
+    out: list[dict[str, str]] = []
+    seen_closers: set[str] = set()
+    for item in window:
+        role = str(item.get("role") or "").strip().lower()
+        content = str(item.get("content") or "")
+        if role == "assistant":
+            clean = strip_stage_directions(_strip_expr_global(content)).strip() or content.strip()
+            sents = [s.strip() for s in _HIST_SENT_SPLIT_RE.split(clean) if s.strip()]
+            if len(sents) >= 2:
+                tail_key = _norm_hist_key(sents[-1])
+                if len(tail_key.split()) >= 3:
+                    if tail_key in seen_closers:
+                        clean = " ".join(sents[:-1]).strip() or clean
+                    else:
+                        seen_closers.add(tail_key)
+            out.append({"role": "assistant", "content": clean})
+        else:
+            out.append({"role": role or "user", "content": content})
+    return out
+
+
+def assemble_chat_messages(
+    static_sys: str,
+    history: list[dict[str, Any]],
+    trailing_sys: str,
+    user_content: str,
+    *,
+    max_messages: int = HISTORY_PROMPT_MAX_MESSAGES,
+    evict_chunk: int = HISTORY_EVICT_CHUNK,
+) -> list[dict[str, str]]:
+    """Assemble [static_sys, *append_only_history, trailing_sys, user_content] for maximum KV prefix reuse."""
+    stable_hist = build_stable_prompt_history(
+        history, max_messages=max_messages, evict_chunk=evict_chunk,
+    )
+    return [
+        {"role": "system", "content": str(static_sys or "").rstrip()},
+        *stable_hist,
+        {"role": "system", "content": str(trailing_sys or "").strip()},
+        {"role": "user", "content": str(user_content or "")},
+    ]
+
+
 def build_prompt_parts(
     static_prefix: str,
     *,
