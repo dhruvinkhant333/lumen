@@ -141,14 +141,28 @@ _UNRIGGED_BODY_RE = re.compile(
 )
 
 _GESTURE_STEM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("clap", re.compile(r"\bclap(?:ping)?\b", re.IGNORECASE)),
+    ("wave_both", re.compile(r"\b(?:wave\s+both(?:\s+hands?)?|double\s+wave)\b", re.IGNORECASE)),
+    ("wave_dance", re.compile(r"\bwave[\s-]+dance\b", re.IGNORECASE)),
+    ("hip_hop", re.compile(r"\bh[io]?p[\s-]+hop\b", re.IGNORECASE)),
+    ("samba", re.compile(r"\bsamba\b", re.IGNORECASE)),
+    ("clap", re.compile(r"\b(?:clap(?:ping)?|applau(?:se|d))\b", re.IGNORECASE)),
     ("wave", re.compile(r"\bwav(?:e|ing)\b", re.IGNORECASE)),
+    ("shake", re.compile(r"\b(?:shake\s+(?:your\s+)?head|head\s+shake)\b", re.IGNORECASE)),
+    ("nod", re.compile(r"\bnod(?:ding)?\b", re.IGNORECASE)),
+    ("laugh", re.compile(r"\b(?:laugh(?:ing)?|giggle|chuckle)\b", re.IGNORECASE)),
+    ("shrug", re.compile(r"\bshrug(?:ging)?\b", re.IGNORECASE)),
+    ("bow", re.compile(r"\bbow(?:ing)?\b", re.IGNORECASE)),
+    ("salute", re.compile(r"\bsalut(?:e|ing)\b", re.IGNORECASE)),
+    ("facepalm", re.compile(r"\bface[\s-]*palm\b", re.IGNORECASE)),
+    ("dance", re.compile(r"\b(?:danc(?:e|ing)|boogie|bust\s+a\s+move)\b", re.IGNORECASE)),
+    ("arms_crossed", re.compile(r"\b(?:cross\s+(?:your\s+)?arms|arms?\s+crossed)\b", re.IGNORECASE)),
+    ("weight_shift", re.compile(r"\b(?:shift\s+(?:your\s+)?weight|weight\s+shift)\b", re.IGNORECASE)),
+    ("bashful", re.compile(r"\b(?:bashful|act\s+shy)\b", re.IGNORECASE)),
     ("hands_up", re.compile(r"\b(?:raise\s+(?:your\s+)?hands?|hands?\s+up)\b", re.IGNORECASE)),
     ("hair", re.compile(r"\b(?:fix|brush|touch|twirl)\s+(?:your\s+)?hair\b", re.IGNORECASE)),
     ("hug", re.compile(r"\bhug(?:\s+me)?\b", re.IGNORECASE)),
     ("high_five", re.compile(r"\bhigh[\s-]+five\b", re.IGNORECASE)),
     ("thumbs_up", re.compile(r"\bthumbs?\s+up\b", re.IGNORECASE)),
-    ("cross_arms", re.compile(r"\bcross\s+(?:your\s+)?arms\b", re.IGNORECASE)),
 )
 
 def match_gesture_stem(user_text: str) -> str | None:
@@ -182,7 +196,7 @@ _REQ_EXPR_MAP: dict[str, str] = {
     "thinking": "thinking", "think": "thinking",
     "smug": "smug", "teasing smirk": "smug", "teasing_smirk": "smug", "smirk": "smug",
     "sleepy": "sleepy", "tired": "sleepy",
-    "deadpan": "deadpan", "blank": "deadpan", "flat": "deadpan",
+    "deadpan": "deadpan", "blank": "deadpan", "flat": "deadpan", "bored": "deadpan",
     "wink": "wink", "winking": "wink", "close one eye": "wink", "colse one eye": "wink", "one eye": "wink", "close 1 eye": "wink",
 }
 _REQ_EXPR_ALT = "|".join(sorted((re.escape(k) for k in _REQ_EXPR_MAP), key=len, reverse=True))

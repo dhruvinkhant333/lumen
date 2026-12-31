@@ -6,7 +6,7 @@ import { VrmaClipManager, resolveGestureName } from "./vrm_vrma.js";
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const CROSSFADE_S = 0.35;
+const CROSSFADE_S = 0.35, THINK_DELAY_S = 1.8;
 const FINGER_BONES = [
   "leftIndexProximal", "leftIndexIntermediate", "leftMiddleProximal", "leftMiddleIntermediate",
   "leftRingProximal", "leftRingIntermediate", "leftLittleProximal", "leftLittleIntermediate",
@@ -27,28 +27,26 @@ const POSTURE_ALIASES = {
 };
 const STATES = new Set(["idle", "listening", "thinking", "speaking", "greeting"]);
 const normPosture = (raw) => { const k = String(raw || "at_desk").toLowerCase(); return POSTURE_BASES[k] ? k : (POSTURE_ALIASES[k] || "at_desk"); };
-const setRot = (node, x, y, z, k) => { if (!node) return; node.rotation.x = lerp(node.rotation.x, x, k); node.rotation.y = lerp(node.rotation.y, y, k); node.rotation.z = lerp(node.rotation.z, z, k); };
+const setRot = (node, x, y, z, k, s = 1) => { if (!node) return; node.rotation.x = lerp(node.rotation.x, x * s, k); node.rotation.y = lerp(node.rotation.y, y, k); node.rotation.z = lerp(node.rotation.z, z * s, k); };
 
 export class VRMMotionController {
   constructor() {
     this._t = 0; this._state = "idle"; this._posture = "at_desk";
-    this._greetTimer = 0; this._reactTimer = 0; this._headTilt = 0; this._headPitch = 0; this._headYaw = 0; this._exprBounce = 0; this._mouth = 0;
+    this._greetTimer = 0; this._reactTimer = 0; this._thinkElapsed = 0; this._headTilt = 0; this._headPitch = 0; this._headYaw = 0; this._exprBounce = 0; this._mouth = 0;
     this._closeup = false; this._lookAtUser = false; this._roomMode = false; this._portraitMode = false; this._typing = false;
-    this._clips = new Map(); this._actions = new Map(); this._mixer = null; this._curAction = null; this._curKey = "";
+    this._clips = new Map(); this._actions = new Map(); this._mixer = null; this._curAction = null; this._curKey = ""; this._manualClip = "";
     this._vrma = new VrmaClipManager(CROSSFADE_S);
     this._nextGlance = 2.6 + Math.random() * 2.4;
     this._glanceYaw = 0.22; this._glancePitch = -0.06; this._baseHipsY = null;
   }
 
-  registerClip(state, clip, opts = {}) {
-    const key = resolveGestureName(state);
-    if (!key || !clip) return;
-    this._clips.set(key, clip);
-    this._vrma.registerClip(key, clip, opts);
-    if (this._mixer) this._actions.set(key, this._mixer.clipAction(clip));
-  }
+  registerClip(state, clip, opts = {}) { const key = resolveGestureName(state); if (!key || !clip) return; this._clips.set(key, clip); this._vrma.registerClip(key, clip, opts); if (this._mixer) this._actions.set(key, this._mixer.clipAction(clip)); }
   hasCustomClip(state) { const k = resolveGestureName(state); return Boolean(this._clips.has(k) || this._vrma.hasClip(k)); }
   hasActiveClip() { return Boolean(this._vrma.hasActiveClip() || (this._curAction && this._curKey)); }
+  activeClipName() { return this._vrma.activeName?.() || ""; }
+  isOneShotActive() { return Boolean(this._vrma.isOneShotActive?.()); }
+  isCrossFading() { return Boolean(this._vrma.isCrossFading?.()); }
+  setDisabledClips(names) { this._vrma.setDisabledClips?.(names); for (const k of Array.from(this._clips.keys())) if (this._vrma.isDisabled?.(k)) this._clips.delete(k); if (this._curKey && this._vrma.isDisabled?.(this._curKey)) { this._curKey = this._vrma.activeName(); this._curAction = null; } }
   getClip(state) { const k = resolveGestureName(state); return this._clips.get(k) || this._vrma.getClip(k) || null; }
   playClipByStem(stem, opts = {}) {
     const key = resolveGestureName(stem);
@@ -60,14 +58,14 @@ export class VRMMotionController {
     act.reset().fadeIn(CROSSFADE_S).play(); this._curAction = act; this._curKey = key;
     return true;
   }
+  clearManualClip() { this._manualClip = ""; }
   playGesture(gesture) {
-    const key = resolveGestureName(gesture);
-    if (!key || key === "idle") return false;
-    if (this._vrma.hasClip(key)) return this.playClipByStem(key, { loop: false });
-    if (key === "wave") { this.triggerGreeting(1.6); return false; }
-    if (key === "nod" || key === "think") { this.triggerReaction(1.8); return false; }
-    return false;
+    const key = resolveGestureName(gesture); if (!key) return false; this._thinkElapsed = 0;
+    if (key === "idle") { this._manualClip = ""; return this._vrma.hasClip("idle") ? this.playClipByStem("idle") : true; }
+    if (this._vrma.hasClip(key)) { const ok = this.playClipByStem(key); if (ok) this._manualClip = this._vrma.isOneShotActive() ? "" : (this._vrma.activeName() || key); return ok; }
+    if (key === "wave") { this.triggerGreeting(1.6); return false; } if (key === "nod" || key === "think") { this.triggerReaction(1.8); return false; } return false;
   }
+  async ensureAndPlayGesture(gesture, entityId, vrm) { const res = await this._vrma.ensureClip(gesture, entityId, vrm); if (!res?.ok) return res; if (this._vrma.getClip(res.key)) this._clips.set(res.key, this._vrma.getClip(res.key)); return this.playGesture(res.key) ? { ok: true, key: res.key } : { ok: false, error: `Could not play ${gesture}.` }; }
   async loadVrmaClips(entityId, vrm) {
     if (!vrm?.scene || !entityId) return 0;
     this._mixer = this._vrma.attach(vrm) || this._mixer || new THREE.AnimationMixer(vrm.scene);
@@ -79,21 +77,22 @@ export class VRMMotionController {
   dispose() {
     this._vrma.dispose();
     this._clips.clear(); this._actions.clear();
-    this._mixer = null; this._curAction = null; this._curKey = "";
+    this._mixer = null; this._curAction = null; this._curKey = ""; this._manualClip = ""; this._thinkElapsed = 0;
   }
 
   _pickClipKey(activeState) {
     if (this._vrma.isOneShotActive()) return this._vrma.activeName();
+    if (this._manualClip && activeState === "idle" && this._vrma.hasClip(this._manualClip)) return this._manualClip;
     const seated = this._posture === "at_desk" || this._posture === "seated_relaxed";
     const cands = this._posture === "walk" ? ["walk"]
       : activeState === "greeting" ? ["wave", "greeting"]
       : activeState === "speaking" ? ["talk", "speaking"]
-      : activeState === "thinking" ? ["think", "thinking"]
+      : (activeState === "thinking" && this._thinkElapsed >= THINK_DELAY_S) ? ["think", "thinking"]
       : seated ? ["sit", "idle"] : ["idle"];
     return cands.find((k) => this._clips.has(k) || this._vrma.hasClip(k)) || "";
   }
 
-  setState(next) { const s = String(next || "idle").toLowerCase(); if (s === "greeting") this.triggerGreeting(); else this._state = STATES.has(s) ? s : "idle"; }
+  setState(next) { const s = String(next || "idle").toLowerCase(); if (s !== "thinking") this._thinkElapsed = 0; if (s === "speaking" || s === "listening" || s === "thinking") this._manualClip = ""; if (s === "greeting") this.triggerGreeting(); else this._state = STATES.has(s) ? s : "idle"; }
   setPosture(next) { this._posture = normPosture(next); }
   setRoomMode(on) { this._roomMode = Boolean(on); }
   setPortraitMode(on) { this._portraitMode = Boolean(on); }
@@ -114,7 +113,9 @@ export class VRMMotionController {
     if (this._greetTimer > 0 && (this._greetTimer -= step) <= 0) { this._greetTimer = 0; if (this._state === "greeting") this._state = "idle"; }
     if (this._reactTimer > 0) this._reactTimer = Math.max(0, this._reactTimer - step);
     const activeState = this._greetTimer > 0 ? "greeting" : this._state;
+    this._thinkElapsed = activeState === "thinking" ? this._thinkElapsed + step : 0;
     const bone = (n) => h.getNormalizedBoneNode(n);
+    const axis = vrm?.meta?.metaVersion === "0" ? -1 : 1;
     const head = bone("head");
 
     const clipKey = this._pickClipKey(activeState);
@@ -123,14 +124,12 @@ export class VRMMotionController {
       this._vrma.update(step);
       this._curKey = this._vrma.activeName();
       if (this._vrma.hasActiveClip()) {
-        if (head) head.rotation.z = lerp(head.rotation.z, this._headTilt, clamp(step * 6.0, 0.05, 0.4));
-        const ch = bone("chest");
-        if (ch) ch.rotation.x += Math.sin(this._t * 1.55) * 0.014;
+        // Let AnimationMixer own skeletal bones exclusively (no competing procedural head/chest jitter).
         return;
       }
     }
     if (this._curAction || this._vrma.hasActiveClip()) { this._vrma.releaseToProcedural(CROSSFADE_S); this._curAction = null; this._curKey = ""; }
-    if (this.hasCustomClip(activeState)) return;
+    if (this.hasCustomClip(activeState) && (activeState !== "thinking" || this._thinkElapsed >= THINK_DELAY_S)) return;
 
     const base = POSTURE_BASES[this._posture] || POSTURE_BASES.at_desk;
     const t = this._t, breath = Math.sin(t * 1.55) + 0.3 * Math.sin(t * 0.78), sway = Math.sin(t * 0.52) + 0.38 * Math.sin(t * 0.29), k = clamp(step * 7.2, 0.06, 0.48);
@@ -152,8 +151,8 @@ export class VRMMotionController {
       this._glanceYaw = lerp(this._glanceYaw, 0, k); this._glancePitch = lerp(this._glancePitch, 0, k);
     }
 
-    let spineX = base.spineX + breath * (this._portraitMode ? 0.024 : 0.016), spineY = sway * (this._portraitMode ? 0.044 : 0.026), spineZ = (this._portraitMode ? 0.020 : 0.0) + sway * (this._portraitMode ? 0.028 : 0.018);
-    let headX = this._glancePitch + this._headPitch + breath * (this._portraitMode ? 0.018 : 0.010), headY = this._glanceYaw + this._headYaw + sway * (this._portraitMode ? 0.026 : 0.0), headZ = this._headTilt * pGain + Math.sin(t * 0.72) * (this._portraitMode ? 0.032 : 0.016);
+    let spineX = base.spineX + breath * (this._portraitMode ? 0.012 : 0.016), spineY = this._portraitMode ? 0 : sway * 0.026, spineZ = this._portraitMode ? 0 : sway * 0.018;
+    let headX = this._glancePitch + this._headPitch + breath * (this._portraitMode ? 0.008 : 0.010), headY = this._glanceYaw + this._headYaw + (this._portraitMode ? 0 : sway * 0.0), headZ = this._portraitMode ? this._headTilt : (this._headTilt * pGain + Math.sin(t * 0.72) * 0.016);
     let lShZ = -(base.shoulderDrop + breath * 0.024), rShZ = base.shoulderDrop + breath * 0.024;
     let lArmX = base.armFwd - (this._portraitMode ? 0.09 + Math.sin(t * 0.75) * 0.025 : 0), lArmY = 0.0, lArmZ = -(base.armDrop + breath * 0.026);
     let rArmX = base.armFwd - (this._portraitMode ? 0.07 + Math.cos(t * 0.68) * 0.025 : 0), rArmY = 0.0, rArmZ = base.armDrop + breath * 0.026;
@@ -193,22 +192,22 @@ export class VRMMotionController {
     if (this._posture === "walk") {
       const stride = Math.sin(t * 5.4); hipBob = Math.abs(stride) * 0.025;
       lArmX = clamp(stride * 0.22, -0.22, 0.22); rArmX = clamp(-stride * 0.22, -0.22, 0.22);
-      setRot(lLeg, -stride * 0.42, 0, 0, k); setRot(rLeg, stride * 0.42, 0, 0, k);
-      setRot(lKnee, Math.max(0, -Math.cos(t * 5.4)) * 0.55, 0, 0, k); setRot(rKnee, Math.max(0, Math.cos(t * 5.4)) * 0.55, 0, 0, k);
+      setRot(lLeg, -stride * 0.42, 0, 0, k, axis); setRot(rLeg, stride * 0.42, 0, 0, k, axis);
+      setRot(lKnee, Math.max(0, -Math.cos(t * 5.4)) * 0.55, 0, 0, k, axis); setRot(rKnee, Math.max(0, Math.cos(t * 5.4)) * 0.55, 0, 0, k, axis);
     } else if (this._roomMode && (this._posture === "at_desk" || this._posture === "seated_relaxed")) {
       const rlx = this._posture === "seated_relaxed"; hipBob = rlx ? -0.31 : -0.29;
-      setRot(lLeg, rlx ? -1.42 : -1.48, rlx ? 0.06 : 0, 0, k); setRot(rLeg, rlx ? -1.42 : -1.48, rlx ? -0.06 : 0, 0, k);
-      setRot(lKnee, rlx ? 1.32 : 1.48, 0, 0, k); setRot(rKnee, rlx ? 1.32 : 1.48, 0, 0, k);
+      setRot(lLeg, rlx ? -1.42 : -1.48, rlx ? 0.06 : 0, 0, k, axis); setRot(rLeg, rlx ? -1.42 : -1.48, rlx ? -0.06 : 0, 0, k, axis);
+      setRot(lKnee, rlx ? 1.32 : 1.48, 0, 0, k, axis); setRot(rKnee, rlx ? 1.32 : 1.48, 0, 0, k, axis);
     } else {
-      setRot(lLeg, 0, 0, 0, k); setRot(rLeg, 0, 0, 0, k); setRot(lKnee, 0, 0, 0, k); setRot(rKnee, 0, 0, 0, k);
+      setRot(lLeg, 0, 0, 0, k, axis); setRot(rLeg, 0, 0, 0, k, axis); setRot(lKnee, 0, 0, 0, k, axis); setRot(rKnee, 0, 0, 0, k, axis);
     }
 
-    if (hips && this._baseHipsY !== null) { hips.position.y = lerp(hips.position.y, this._baseHipsY + hipBob, k); hips.rotation.y = lerp(hips.rotation.y, sway * 0.022, k); }
-    setRot(spine, spineX, spineY, spineZ, k); setRot(chest, breath * 0.032, sway * 0.016, 0, k); setRot(head, headX, headY, headZ, k);
-    setRot(lSh, 0, 0, clamp(lShZ, -0.08, 0.0), k); setRot(rSh, 0, 0, clamp(rShZ, 0.0, 0.08), k);
-    setRot(lArm, lArmX, lArmY, lArmZ, k); setRot(rArm, rArmX, rArmY, rArmZ, k);
-    setRot(lLow, lLowX, lLowY, lLowZ, k); setRot(rLow, rLowX, rLowY, rLowZ, k);
-    setRot(lHand, 0, 0, lHandZ, k); setRot(rHand, 0, 0, rHandZ, k);
-    for (const fn of FINGER_BONES) setRot(bone(fn), 0, 0, (fn[0] === "l" ? -1 : 1) * (fn.endsWith("Proximal") ? 0.16 : 0.22), k);
+    if (hips && this._baseHipsY !== null) { hips.position.y = lerp(hips.position.y, this._baseHipsY + hipBob, k); hips.rotation.y = lerp(hips.rotation.y, this._portraitMode ? 0 : sway * 0.022, k); }
+    setRot(spine, spineX, spineY, spineZ, k, axis); setRot(chest, breath * 0.032, sway * 0.016, 0, k, axis); setRot(head, headX, headY, headZ, k, axis);
+    setRot(lSh, 0, 0, clamp(lShZ, -0.08, 0.0), k, axis); setRot(rSh, 0, 0, clamp(rShZ, 0.0, 0.08), k, axis);
+    setRot(lArm, lArmX, lArmY, lArmZ, k, axis); setRot(rArm, rArmX, rArmY, rArmZ, k, axis);
+    setRot(lLow, lLowX, lLowY, lLowZ, k, axis); setRot(rLow, rLowX, rLowY, rLowZ, k, axis);
+    setRot(lHand, 0, 0, lHandZ, k, axis); setRot(rHand, 0, 0, rHandZ, k, axis);
+    for (const fn of FINGER_BONES) setRot(bone(fn), 0, 0, (fn[0] === "l" ? -1 : 1) * (fn.endsWith("Proximal") ? 0.16 : 0.22), k, axis);
   }
 }

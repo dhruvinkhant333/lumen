@@ -23,20 +23,44 @@ from assistant.ui.envelope import (
 
 EmitFn = Callable[[str, dict[str, Any]], None]
 
+DANCE_FALLBACKS: tuple[str, ...] = ("dance", "hip_hop", "wave_dance", "samba")
 GESTURE_ALIASES: dict[str, str] = {
-    "idle": "idle", "idle_loop": "idle",
-    "wave": "wave", "waving": "wave", "greeting": "wave", "greet": "wave",
-    "nod": "nod", "nodding": "nod",
-    "clap": "clap", "clapping": "clap", "applause": "clap",
-    "think": "think", "thinking": "think",
-    "sit": "sit", "walk": "walk", "talk": "talk",
+    "idle": "idle", "idle_loop": "idle", "stand": "idle", "breathing": "idle",
+    "wave": "wave", "waving": "wave", "wave_hello": "wave", "greeting": "wave", "greet": "wave",
+    "wave_both": "wave_both", "waving_both": "wave_both", "double_wave": "wave_both",
+    "clap": "clap", "clapping": "clap", "applause": "clap", "applaud": "clap",
+    "nod": "nod", "nodding": "nod", "yes": "nod",
+    "shake": "shake", "shake_head": "shake", "head_shake": "shake", "shaking": "shake",
+    "think": "think", "thinking": "think", "ponder": "think",
+    "laugh": "laugh", "laughing": "laugh", "giggle": "laugh", "chuckle": "laugh",
+    "shrug": "shrug", "shrugging": "shrug",
+    "bow": "bow", "bowing": "bow",
+    "salute": "salute", "saluting": "salute",
+    "surprised": "surprised", "shock": "surprised", "shocked": "surprised",
+    "bashful": "bashful", "shy": "bashful", "blush": "bashful", "blushing": "bashful", "embarrassed": "bashful",
+    "facepalm": "facepalm", "face_palm": "facepalm",
+    "happy": "happy", "joy": "happy", "joyful": "happy", "excited": "happy",
+    "dance": "dance", "dancing": "dance",
+    "hip_hop": "hip_hop", "hiphop": "hip_hop",
+    "wave_dance": "wave_dance", "wavedance": "wave_dance",
+    "samba": "samba",
+    "arms_crossed": "arms_crossed", "cross_arms": "arms_crossed", "crossed_arms": "arms_crossed",
+    "weight_shift": "weight_shift", "shift_weight": "weight_shift",
+    "sit": "sit", "seated": "sit", "desk": "sit",
+    "walk": "walk", "walking": "walk",
+    "talk": "talk", "talking": "talk", "speaking": "talk",
 }
 
 
-def resolve_gesture(name: str | None) -> str:
+def resolve_gesture(name: str | None, available: set[str] | None = None) -> str:
     """Resolve gesture name to its canonical clip stem (clap never aliases to wave)."""
-    low = str(name or "").strip().lower().replace("-", "_")
-    return GESTURE_ALIASES.get(low, low or "idle")
+    low = re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+    canon = GESTURE_ALIASES.get(low, low or "idle")
+    if available is not None and canon == "dance" and "dance" not in available:
+        for alt in DANCE_FALLBACKS[1:]:
+            if alt in available:
+                return alt
+    return canon
 
 
 _PARTIAL_INLINE_TAG_RE = re.compile(r"\[[a-z0-9_:| -]{0,48}$", re.IGNORECASE)

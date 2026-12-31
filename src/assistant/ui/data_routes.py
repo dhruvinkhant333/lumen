@@ -1048,10 +1048,17 @@ def get_capabilities(self) -> dict[str, Any]:
     eff_prov = _resolve_tts_provider(vc, "en")
     anims = self.life.entities.list_animations(ent["id"])
     clips = self.life.entities.list_animation_clips(ent["id"]) if hasattr(self.life.entities, "list_animation_clips") else []
+    avatars = self.life.entities.list_avatars(ent["id"]) if hasattr(self.life.entities, "list_avatars") else []
+    active_av = self.life.entities.active_avatar_name(ent["id"]) if hasattr(self.life.entities, "active_avatar_name") else ""
+    prefs = self.life.entities.media_prefs(ent["id"]) if hasattr(self.life.entities, "media_prefs") else {"disabled_animations": [], "disabled_expressions": []}
     return {
         "entity_id": ent["id"],
         "animations": anims,
         "animation_clips": clips,
+        "avatars": avatars,
+        "active_avatar": active_av,
+        "disabled_animations": prefs["disabled_animations"],
+        "disabled_expressions": prefs["disabled_expressions"],
         "tts_provider": eff_prov,
         "stt_model": self.cfg.whisper_model,
         "stage_mode": self.cfg.ui_stage_mode,
@@ -1438,3 +1445,37 @@ def upload_entity_asset(self, entity_id: str, filename: str, data: bytes) -> tup
         "allowed_user", "ok", saved["path"],
     )
     return 200, {"ok": True, "asset": saved, **entities_payload(self)}
+
+
+def select_entity_avatar(self, entity_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Select active saved .vrm avatar for an entity (CSRF enforced by HTTP handler)."""
+    avatar = str(body.get("avatar") or body.get("filename") or "").strip()
+    if not avatar:
+        return 400, {"ok": False, "error": "avatar filename is required."}
+    try:
+        res = self.life.entities.select_avatar(entity_id, avatar)
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    except FileNotFoundError as exc:
+        return 404, {"ok": False, "error": str(exc)}
+    return 200, {"ok": True, **res, **entities_payload(self)}
+
+
+def update_entity_media_prefs(self, entity_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Persist disabled_animations / disabled_expressions for an entity (CSRF enforced)."""
+    raw_anims = body.get("disabled_animations")
+    raw_exprs = body.get("disabled_expressions")
+    if raw_anims is not None and not isinstance(raw_anims, list):
+        return 400, {"ok": False, "error": "disabled_animations must be a list."}
+    if raw_exprs is not None and not isinstance(raw_exprs, list):
+        return 400, {"ok": False, "error": "disabled_expressions must be a list."}
+    try:
+        prefs = self.life.entities.set_media_prefs(
+            entity_id,
+            disabled_animations=[str(x) for x in raw_anims] if raw_anims is not None else None,
+            disabled_expressions=[str(x) for x in raw_exprs] if raw_exprs is not None else None,
+        )
+        clips = self.life.entities.list_animation_clips(entity_id)
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    return 200, {"ok": True, "entity_id": entity_id.strip().lower(), **prefs, "clips": clips}
