@@ -22,7 +22,9 @@ from assistant.life.vibe import analyze_turn_vibe, build_expression_timeline, fo
 from assistant.memory.learning import build_learning_context
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
+from assistant.ui.body_director import get_body_director
 from assistant.ui.chat_routing import (
+    NO_STAGE_DIRECTION_RULE,
     STUDY_MODES,
     _ANCHOR_ALIASES,
     _ANTI_QUESTION_DIRECTIVE,
@@ -58,9 +60,12 @@ from assistant.ui.chat_routing import (
     build_prompt_parts,
     build_study_mode_note,
     format_local_datetime_note,
+    guard_explicit_gesture_refusal,
     needs_datetime_grounding,
     normalize_study_mode,
     resolve_reply_language,
+    strip_stage_directions,
+    strip_trailing_filler_question,
     strip_trailing_question_if_forbidden,
 )
 from assistant.ui.chat_streaming import (
@@ -340,12 +345,22 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             cand = resolve_gesture(gesture_stem, available=available_gestures)
             if cand in available_gestures:
                 resolved_gesture = cand
+        body_dir = get_body_director(self)
         unrigged_note = ""
         if resolved_gesture:
             # Matching enabled .vrma clip exists on disk — trigger it directly and lift any refusal.
-            emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture})
+            exp_dec = body_dir.select(
+                entity_id=ent_id, user_text=effective_msg, expression=(req_expr or vibe["expression_hint"]),
+                entities=self.life.entities, explicit_gesture=resolved_gesture,
+                installed_clips=installed_clips,
+            )
+            emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture, "explicit": True, "reason": exp_dec.reason})
             label = resolved_gesture.replace("_", " ")
-            unrigged_note = f' Your avatar IS performing the "{label}" animation on screen right now — never claim you lack legs, hands, or cannot do it.'
+            unrigged_note = (
+                f' You just performed "{label}" playfully right in front of the user — react happily in first person (1 short sentence). '
+                "NEVER say you can't physically do it, don't have a body, or can't perform it; "
+                "never mention '3D body', 'avatar', or 'on screen', and never add bracketed [stage directions]."
+            )
         elif is_unrigged:
             clip_label = (gesture_stem or "that gesture").replace("_", " ")
             unrigged_note = (
@@ -355,7 +370,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
         short_words = len(str(effective_msg or message or "").strip().split())
         if (resolved_gesture or req_expr) and 0 < short_words <= 3:
             unrigged_note += " Reply in 1 playful short sentence ending with a period (no tacked-on question)."
-        turn_rule = _lang_rule(active_lang) + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
+        turn_rule = _lang_rule(active_lang) + f" {NO_STAGE_DIRECTION_RULE}" + (f" {anti_q}" if anti_q else "") + (f" {study_note}" if study_note else "") + req_expr_note + unrigged_note
         if slot_note:
             turn_rule = f"{turn_rule} {slot_note}"
         dyn_tail = dynamic_sys.strip()
@@ -371,7 +386,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             emit("expression_showcase", {"expressions": list(_SHOWCASE_EXPRS), "step_ms": 1400})
         elif req_expr:
             expr_emitted = True
-            self._emit_expression_event(emit, ent_id, req_expr)
+            _emit_expression_event(self, emit, ent_id, req_expr, explicit=True)
         def _on_expr(name: str) -> None:
             nonlocal expr_emitted, turn_expr
             if req_expr or is_showcase:
@@ -467,7 +482,13 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 if beats:
                     emit("expression_beats", {"entity_id": ent_id, "beats": beats})
         else:
-            reply = strip_trailing_question_if_forbidden(_clean_assistant_reply(res.content), message)
+            raw_clean = strip_stage_directions(_clean_assistant_reply(res.content))
+            reply = strip_trailing_filler_question(
+                strip_trailing_question_if_forbidden(raw_clean, message),
+                message,
+                pending_confirm=(pending_slot is not None),
+            )
+            reply = guard_explicit_gesture_refusal(reply, resolved_gesture)
             handled_early, reply, turn_expr = _run_truth_guard_retry(
                 self,
                 reply=reply, reg=reg, client=client, memory=memory,
@@ -489,6 +510,21 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             if not expr_emitted:
                 inferred = infer_expression(reply, message)
                 turn_expr = inferred if inferred != "soft_smile" else vibe["expression_hint"]
+            if not resolved_gesture and not is_unrigged and active_ent["kind"] != "pet":
+                decision = body_dir.select(
+                    entity_id=ent_id, user_text=effective_msg, reply_text=reply,
+                    expression=turn_expr, entities=self.life.entities,
+                    explicit_gesture="",
+                )
+                turn_expr = decision.expression
+                if decision.gesture:
+                    emit("gesture", {
+                        "entity_id": ent_id,
+                        "gesture": decision.gesture,
+                        "explicit": False,
+                        "reason": decision.reason,
+                    })
+            if not expr_emitted:
                 self._emit_expression_event(emit, ent_id, turn_expr)
             if (not want_speak) and (defer_for_guard or state != "stream") and reply:
                 emit("token", {"text": reply})

@@ -105,3 +105,13 @@ def update_entity_media_prefs(self, entity_id: str, body: dict[str, Any]) -> tup
     except ValueError as exc:
         return 400, {"ok": False, "error": str(exc)}
     return 200, {"ok": True, "entity_id": entity_id.strip().lower(), **prefs, "clips": clips}
+
+
+def get_entity_micro_voice(self, entity_id: str, cue: str) -> tuple[int, bytes, str, str]:
+    """Serve custom/cached micro-voice clip with X-Micro-Voice-Source ('custom' | 'tts')."""
+    from assistant.voice.micro_voice import resolve_micro_voice_with_source
+    try:
+        ent = self.life.entities.get(entity_id) if hasattr(self, "life") and hasattr(self.life, "entities") else None
+        return resolve_micro_voice_with_source(self.cfg, entity_id, cue, entity=ent)
+    except ValueError as exc:
+        return 400, str(exc).encode("utf-8"), "text/plain", ""

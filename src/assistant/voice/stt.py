@@ -13,7 +13,10 @@ from typing import Any
 _ALLOWED_LANGUAGES = {"en"}
 ALLOWED_STT_MODELS = ("small.en", "base.en")
 MAX_HOTWORDS_TOKENS = 223
-DEFAULT_STT_PROMPT = "Aria, Leo, STT, TTS, Kokoro, Ollama, Whisper, Python, VRM, Linux, Fedora."
+DEFAULT_STT_PROMPT = (
+    "Aria, Leo, STT, TTS, Kokoro, Ollama, Whisper, Python, VRM, Linux, "
+    "wave, clap, bow, walk, backflip, salute, samba, hip-hop, catwalk, shrug, cross arms, smile, wink, tests."
+)
 DEFAULT_VAD_PARAMS: dict[str, int | float] = {
     "threshold": 0.35,
     "min_silence_duration_ms": 300,

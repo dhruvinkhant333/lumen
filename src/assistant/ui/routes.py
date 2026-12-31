@@ -138,6 +138,24 @@ def _serve_entity(h: Any, parsed: ParseResult, path: str, bridge: Any) -> None:
     if bad_enc(parsed.path): h._json(400, {"error": "Invalid entity path."}); return
     rest = path[len("/api/entities/"):]
     parts = [p for p in rest.split("/") if p]
+    if len(parts) >= 2 and parts[1] == "micro-voice":
+        if len(parts) != 3: h._json(400, {"error": "Invalid micro-voice path."}); return
+        from assistant.ui.routes_entities import get_entity_micro_voice
+        code, payload, ctype, source = get_entity_micro_voice(bridge, parts[0], parts[2])
+        if code == 204:
+            h.send_response(204); h.send_header("Cache-Control", "no-store"); h.send_header("Content-Length", "0"); h.end_headers(); return
+        if code != 200:
+            h._json(code, {"error": payload.decode("utf-8", errors="replace") or "Invalid micro-voice request."}); return
+        h.send_response(200)
+        h.send_header("Content-Type", ctype or "audio/wav")
+        h.send_header("Cache-Control", "no-store")
+        if source:
+            h.send_header("X-Micro-Voice-Source", source)
+        h.send_header("Content-Length", str(len(payload)))
+        h.end_headers()
+        if not getattr(h, "_is_head", False):
+            h.wfile.write(payload)
+        return
     if len(parts) >= 2 and parts[1] == "avatars":
         if len(parts) == 2:
             try:

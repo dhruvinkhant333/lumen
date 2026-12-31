@@ -234,26 +234,30 @@ def _pstate_num(pstate: str | None) -> int | None:
 
 
 def _is_boost_healthy(snapshot: HardwareSnapshot) -> bool:
-    """Return True when laptop RTX GPU is boosting normally in P0 despite benign sw_power_cap."""
+    """Return True when laptop RTX GPU is operating normally in P0/P1 despite benign sw_power_cap."""
     pstate = (snapshot.pstate or "").upper()
     mem_clk = snapshot.mem_clock_mhz
     return (
-        pstate == "P0"
-        and mem_clk is not None
-        and mem_clk >= 5000
+        pstate in {"P0", "P1"}
+        and (mem_clk is None or mem_clk > 1000)
         and (snapshot.gpu_temp_c is None or snapshot.gpu_temp_c < 80)
     )
 
 
 def is_gpu_throttled(snapshot: HardwareSnapshot) -> bool:
-    """Return True only on real thermal, power-brake, or downclock throttling (not benign P0 sw_power_cap)."""
+    """Return True only on real thermal, hardware slowdown, power-brake, or P5 low-clock throttling."""
     if not snapshot.gpu_detected:
         return False
     reasons = set(snapshot.throttle_reasons or ())
     pstate = (snapshot.pstate or "").upper()
     pnum = _pstate_num(pstate)
     mem_clk = snapshot.mem_clock_mhz
-    if "hw_thermal" in reasons or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 85):
+    if (
+        "hw_thermal" in reasons
+        or "sw_thermal" in reasons
+        or "hw_slowdown" in reasons
+        or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 82)
+    ):
         return True
     if "hw_power_brake" in reasons:
         return True
@@ -278,7 +282,12 @@ def build_throttle_guidance(snapshot: HardwareSnapshot) -> list[str]:
     real_sw_cap = "sw_power_cap" in reasons and not _is_boost_healthy(snapshot)
 
     tips: list[str] = []
-    if "hw_thermal" in reasons or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 85):
+    if (
+        "hw_thermal" in reasons
+        or "sw_thermal" in reasons
+        or "hw_slowdown" in reasons
+        or (snapshot.gpu_temp_c is not None and snapshot.gpu_temp_c >= 82)
+    ):
         temp_str = f"{snapshot.gpu_temp_c}C" if snapshot.gpu_temp_c is not None else "high"
         tips.append(f"GPU thermal slowdown active ({temp_str}) — improve cooling/airflow and clear vents.")
     if "hw_power_brake" in reasons or snapshot.ac_online is False:
