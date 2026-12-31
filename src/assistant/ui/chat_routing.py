@@ -141,8 +141,8 @@ _STOP_QUESTIONS_RE = re.compile(
 _SENT_BOUNDARY_Q_RE = re.compile(r"(?<=[.!?])\s+")
 
 NO_STAGE_DIRECTION_RULE = (
-    "Speak directly in first person; NEVER narrate your physical actions in third person or asterisks "
-    '(no "Claps along happily.", "Winks playfully.", "*smiles*", or "(waves)") because your 3D body already performs them on screen.'
+    "Speak directly in first person; NEVER narrate physical actions in third person, asterisks, or brackets "
+    '(no "Claps along happily.", "Winks playfully.", "*smiles*", "(waves)", or "[relaxed pose: ...]").'
 )
 
 _STAGE_VERB_BASE = (
@@ -182,8 +182,42 @@ _BARE_STAGE_SENT_RE = re.compile(
 )
 
 
+_STAGE_BRACKET_CAND_RE = re.compile(r"(?<!\w)\[([^\]\n]{2,160})\](?!\()")
+_STAGE_BRACKET_CUE_RE = re.compile(
+    r"\b(?:animation|playing|plays|on\s+screen|pose|smirk\w*|smil\w*|grin\w*|salut\w*|"
+    r"wav(?:e|es|ed|ing)|clap\w*|bow\w*|shrug\w*|nod\w*|danc\w*|hip[\s_-]*hop|samb\w*|sals\w*|"
+    r"crossed\s+arms|arms\s+crossed|cross(?:es|ing)?\s+arms|eyes?\s+widen\w*|tilt\w*|"
+    r"blush\w*|wink\w*|laugh\w*|giggl\w*|chuckl\w*|pout\w*|sigh\w*|frown\w*|gaze\w*|"
+    r"softly|playfully|warmly|gently|slightly|teas\w*|rhythm|gesture|expression|"
+    r"warm_care|soft_smile|super_happy|curious_tilt|teasing_smirk|deadpan|sleepy|shy|"
+    r"happy|angry|annoyed|confused|thinking|surprised|bashful|backflip|catwalk|uprock|breakdance)\b",
+    re.IGNORECASE,
+)
+_STAGE_BRACKET_COLON_RE = re.compile(r"^[a-z][a-z0-9_ -]{1,36}:\s*[a-z]", re.IGNORECASE)
+_STAGE_BRACKET_SNAKE_RE = re.compile(r"^[a-z]+_[a-z0-9_]+$")
+
+
+def _is_bracket_stage_direction(inner: str) -> bool:
+    s = inner.strip()
+    if not s or s[0] in "\"'0123456789":
+        return False
+    if s.startswith("Project Knowledge") or s.startswith("#"):
+        return False
+    if re.fullmatch(r"[\d\s,.\-]+", s):
+        return False
+    if _STAGE_BRACKET_SNAKE_RE.match(s):
+        return True
+    if _STAGE_BRACKET_COLON_RE.match(s) and _STAGE_BRACKET_CUE_RE.search(s):
+        return True
+    if s[0].islower() and _STAGE_BRACKET_CUE_RE.search(s) and (":" in s or " " in s):
+        return True
+    if re.match(r"^(?:playful|warm|gentle|soft|relaxed|subtle|quick|slight|crossed|hip[\s-]*hop|salsa|samba)\b", s, re.IGNORECASE) and _STAGE_BRACKET_CUE_RE.search(s):
+        return True
+    return False
+
+
 def strip_stage_directions(text: str) -> str:
-    """Strip *action*, (action), and standalone 3rd-person stage-direction narration outside code spans."""
+    """Strip *action*, (action), bracketed [stage prose], and 3rd-person stage narration outside code spans."""
     raw = str(text or "")
     if not raw.strip():
         return ""
@@ -196,6 +230,11 @@ def strip_stage_directions(text: str) -> str:
             continue
         cleaned = _ASTERISK_STAGE_RE.sub(" ", seg)
         cleaned = _PAREN_STAGE_RE.sub(" ", cleaned)
+        if "[" in cleaned:
+            cleaned = _STAGE_BRACKET_CAND_RE.sub(
+                lambda m: " " if _is_bracket_stage_direction(m.group(1)) else m.group(0),
+                cleaned,
+            )
         if cleaned != seg:
             changed = True
             cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
@@ -275,6 +314,53 @@ _CASUAL_Q_ALLOW_STRIP_RE = re.compile(
 )
 
 
+_DANGLING_TAIL_WORDS = frozenset({"and", "or", "but", "to", "with", "for", "of", "the", "a", "an", "in", "on", "at", "that"})
+_PHYSICAL_REFUSAL_RE = re.compile(
+    r"\b(?:can'?t|cannot|can\s+not|unable\s+to|don'?t|do\s+not)\s+"
+    r"(?:physically|actually)\s+(?:do|perform|pull\s+off|execute|clap|wave|dance|bow|salute|backflip|flip|walk|shrug)\b"
+    r"|\bdon'?t\s+have\s+a\s+(?:physical\s+)?body\b"
+    r"|\bnot\s+(?:able|built)\s+to\s+(?:physically\s+)?(?:do|perform|backflip|flip|clap|wave|dance)\b"
+    r"|\bcan'?t\s+(?:do\s+(?:a\s+)?)?backflip\b",
+    re.IGNORECASE,
+)
+_GESTURE_REACTION_LINES: dict[str, str] = {
+    "backflip": "Nailed that landing!",
+    "run_flip": "Boom, nailed the flip!",
+    "clap": "Right there with you!",
+    "wave": "Hey there!",
+    "wave_both": "Hey, big wave for you!",
+    "salute": "Aye aye, reporting in!",
+    "bow": "At your service!",
+    "shrug": "Beats me!",
+    "nod": "Got it!",
+    "shake": "Nope, not that one.",
+    "laugh": "Haha, good one!",
+    "bashful": "Aww, stop it.",
+    "arms_crossed": "Standing my ground.",
+    "dance": "Feeling the beat!",
+    "hip_hop": "Dropping some moves!",
+    "samba": "Bringing the samba vibes!",
+    "wave_dance": "Surfing that beat!",
+    "uprock": "Stepping into the groove!",
+    "breakdance": "Spinning it out!",
+    "catwalk": "Owning the walk!",
+    "facepalm": "Oof, classic.",
+    "happy": "Loving that energy!",
+    "surprised": "Whoa, did not see that coming!",
+}
+
+
+def guard_explicit_gesture_refusal(reply: str, explicit_gesture: str | None) -> str:
+    """Replace contradictory physical-inability refusals ONLY when an explicit gesture actually played."""
+    text = str(reply or "").strip()
+    gest = str(explicit_gesture or "").strip().lower()
+    if not text or not gest:
+        return text
+    if _PHYSICAL_REFUSAL_RE.search(text):
+        return _GESTURE_REACTION_LINES.get(gest, "There you go!")
+    return text
+
+
 def strip_trailing_filler_question(
     reply: str,
     user_text: str,
@@ -306,6 +392,9 @@ def strip_trailing_filler_question(
             and bool(_CASUAL_Q_ALLOW_STRIP_RE.search(tail))
         )
         if is_filler or is_casual_tackon:
+            prev_words = trimmed[-2].rstrip(".!?,;:").split()
+            if prev_words and prev_words[-1].lower() in _DANGLING_TAIL_WORDS:
+                break
             trimmed.pop()
         else:
             break
@@ -589,13 +678,13 @@ def _dedup_history_for_prompt(history: list[dict[str, str]]) -> list[dict[str, s
                 out.pop()
                 continue
             expr_demo_count += 1
-        stripped = _strip_expr_global(content).strip()
+        stripped = strip_stage_directions(_strip_expr_global(content)).strip()
         full_key = _norm_hist_key(stripped)
         if not full_key:
             out.append({"role": role, "content": content})
             continue
         sents = [s.strip() for s in _HIST_SENT_SPLIT_RE.split(stripped) if s.strip()]
-        deduped_txt = content.strip()
+        deduped_txt = stripped
         tail_key = _norm_hist_key(sents[-1]) if sents else ""
         if len(sents) >= 2:
             if len(tail_key.split()) >= 3:

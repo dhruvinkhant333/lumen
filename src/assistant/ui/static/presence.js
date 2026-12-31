@@ -414,6 +414,12 @@ class PresenceController {
   triggerGreeting() {
     if (this._vrm && typeof this._vrm.triggerGreeting === "function") this._vrm.triggerGreeting();
   }
+  getProjectedBones() {
+    return this._vrm && typeof this._vrm.getProjectedBones === "function" ? this._vrm.getProjectedBones() : null;
+  }
+  getEntityId() {
+    return this._vrm?._entityId || this._world?.active_speaker || "aria";
+  }
   triggerReaction(durationMs = 3000) {
     if (this._vrm && typeof this._vrm.triggerReaction === "function") this._vrm.triggerReaction(durationMs);
   }

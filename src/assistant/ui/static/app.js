@@ -2,6 +2,7 @@ import { AriaPresence } from "/static/presence.js";
 import { createSettingsController } from "/static/settings.js";
 import { createUtilityPanels } from "/static/utility_panels.js";
 import { createHybridVision } from "/static/hybrid_vision.js";
+import { initStageLife } from "/static/stage_life.js";
 
 const TOKEN = document.querySelector('meta[name="companion-token"]')?.getAttribute("content") || "";
 const STATE_LABELS = {
@@ -21,6 +22,7 @@ const brandName = document.getElementById("brand-name");
 const entityQuickBar = document.getElementById("entity-quick-bar");
 const statePill = document.getElementById("state-pill");
 const cleanViewBtn = document.getElementById("clean-view-btn");
+const stageModeBtn = document.getElementById("stage-mode-btn");
 const restoreUiBtn = document.getElementById("restore-ui-btn");
 const healthPill = document.getElementById("health-pill");
 const monitorCard = document.getElementById("monitor-card");
@@ -1068,7 +1070,11 @@ async function pollStatus() {
     const res = await fetch("/api/status");
     if (!res.ok) return;
     const s = await res.json();
-    if (s.persona?.name) { brandName.textContent = s.persona.name; document.title = s.persona.name; }
+    if (s.persona?.name) {
+      brandName.textContent = s.persona.name;
+      document.title = s.persona.name;
+      if (stageLife) stageLife.setSpeakerName(s.persona.name);
+    }
     if (modelChip) modelChip.textContent = s.model || "—";
     if (kbChip) kbChip.textContent = `KB ${s.kb_count ?? 0}`;
     const infoKbEl = document.getElementById("info-kb");
@@ -1188,6 +1194,7 @@ async function sendChat(message, opts = {}) {
         const finalTxt = (typeof data.text === "string" && data.text) ? data.text : fullText;
         if (data.stream && finalTxt) streamedText = finalTxt;
         else if (finalTxt) fullText = finalTxt;
+        if (stageLife && finalTxt) stageLife.showSubtitle(finalTxt, { persist: true });
         voicePending = false;
         audioStarted = true;
         setUIState("SPEAKING");
@@ -1299,6 +1306,7 @@ async function sendChat(message, opts = {}) {
             renderFormattedText(assistant.body, data.reply || "(empty reply)");
           }
           if (finalReply && !assistant.wrap.classList.contains("error")) {
+            if (stageLife) stageLife.showSubtitle(finalReply);
             attachBubbleFeedback(assistant, { userText: data.user_text || message, replyText: finalReply, lang: turnLang, vibe: turnVibe });
           }
         }
@@ -1555,6 +1563,7 @@ async function stopVoiceStream() {
           }
           const finalVReply = serverVReply || fullText || "";
           if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
+            if (stageLife) stageLife.showSubtitle(finalVReply);
             attachBubbleFeedback(assistant, {
               userText: data.transcript || lastTranscript,
               replyText: finalVReply,
@@ -1776,6 +1785,7 @@ pttBtn.addEventListener("click", async () => {
       isListening = true;
       pttBtn.classList.add("listening");
       pttBtn.setAttribute("aria-pressed", "true");
+      if (stageLife) stageLife.syncMicState(true);
       setUIState("LISTENING");
       schedulePoll();
     } catch (err) {
@@ -1785,6 +1795,7 @@ pttBtn.addEventListener("click", async () => {
     isListening = false;
     pttBtn.classList.remove("listening");
     pttBtn.setAttribute("aria-pressed", "false");
+    if (stageLife) stageLife.syncMicState(false);
     setUIState("THINKING");
     await stopVoiceStream();
   }
@@ -1814,6 +1825,18 @@ input.addEventListener("focus", () => _signalTyping(true));
 input.addEventListener("blur", () => _signalTyping(false));
 input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); _signalTyping(false); form.requestSubmit(); } });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = `${Math.min(120, input.scrollHeight)}px`; _signalTyping(Boolean(input.value.trim())); });
+
+const stageLife = initStageLife({
+  shell: appShell,
+  stageBtn: stageModeBtn,
+  pttBtn,
+  presence: AriaPresence,
+  onSendChat: (msg) => sendChat(msg),
+  isStageBlocked: () => Boolean(
+    document.querySelector(".room-stage.pin-mode")
+    || appShell.classList.contains("clean-view")
+  ),
+});
 
 let savedTheme = "midnight";
 try { savedTheme = localStorage.getItem("companion_theme") || "midnight"; } catch (_e) {}

@@ -31,7 +31,7 @@ export function computeStageCenterX() {
   if (typeof window === "undefined" || typeof document === "undefined") return 0.5;
   const vw = Math.max(1, window.innerWidth || 1);
   const shell = document.getElementById("app-shell");
-  if (shell && shell.classList.contains("clean-view")) return 0.5;
+  if (shell && (shell.classList.contains("clean-view") || shell.classList.contains("stage-mode"))) return 0.5;
 
   let leftEdge = 0;
   let rightEdge = vw;

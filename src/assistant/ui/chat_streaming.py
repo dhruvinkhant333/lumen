@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sys, threading
+import re, sys, threading
 from typing import Any, Callable
 
 from assistant.life.vibe import build_expression_timeline
@@ -33,6 +33,26 @@ _LEADING_STAGE_START_RE = (
     "giggles", "chuckles", "bows", "salutes", "blushes", "sighs", "facepalms",
     "pouts", "smirks", "tilts", "dances", "cheers", "beams", "applauds",
 )
+
+
+_PARTIAL_BRACKET_PROSE_RE = re.compile(r"\[[^\]\n]{0,160}$")
+
+
+def _emit_clean_text_chunk(raw: str, on_inline_expr: Callable[[str], None] | None, send_tok: Callable[[str], None], set_gap: Callable[[], None]) -> None:
+    from assistant.ui.envelope import _EXPR_FIND_RE
+    pos = 0
+    for m in _EXPR_FIND_RE.finditer(raw):
+        seg = strip_stage_directions(strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:m.start()])))
+        if seg:
+            send_tok(seg)
+        tok = (m.group(1) or m.group(2) or "").strip().lower()
+        if tok and on_inline_expr is not None:
+            on_inline_expr(_resolve_expr(tok))
+        set_gap()
+        pos = m.end()
+    tail = strip_stage_directions(strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:])))
+    if tail:
+        send_tok(tail)
 
 
 def _needs_stage_buffer(s: str) -> bool:
@@ -107,23 +127,17 @@ def _stream_buffered_impl(
             return
         if not flush and (pm := _PARTIAL_INLINE_TAG_RE.search(raw)) is not None and len(raw) - pm.start() < 48:
             tag_tail, raw = raw[pm.start():], raw[:pm.start()]
+        elif not flush and (pb := _PARTIAL_BRACKET_PROSE_RE.search(raw)) is not None and len(raw) - pb.start() < 160:
+            # Hold unclosed prose bracket tags like "[hip hop animation playing..." so they never stream out.
+            if not re.match(r"^\[\s*[\d\"'#]", raw[pb.start():]):
+                tag_tail, raw = raw[pb.start():], raw[:pb.start()]
         if not raw:
             return
         if "[" in raw:
-            from assistant.ui.envelope import _EXPR_FIND_RE
-            pos = 0
-            for m in _EXPR_FIND_RE.finditer(raw):
-                seg = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:m.start()]))
-                if seg:
-                    _send_tok(seg)
-                tok = (m.group(1) or m.group(2) or "").strip().lower()
-                if tok and on_inline_expr is not None:
-                    on_inline_expr(_resolve_expr(tok))
+            def _set_gap() -> None:
+                nonlocal tag_gap
                 tag_gap = bool(emitted_acc)
-                pos = m.end()
-            tail = strip_unregistered_bracket_tags(_strip_expr_stream(raw[pos:]))
-            if tail:
-                _send_tok(tail)
+            _emit_clean_text_chunk(raw, on_inline_expr, _send_tok, _set_gap)
             return
         elif "_" in raw:
             clean = _strip_expr_stream(raw)

@@ -525,6 +525,8 @@ def _build_stt_vocab_prompt(self, active_lang: str = "en") -> str:
         "Aria", "Leo", "STT", "TTS", "Kokoro", "Ollama", "Whisper",
         "Python", "VRM", "Linux", "Fedora", "SQLite", "PyTorch", "NumPy",
         "neural network", "backpropagation", "gradient descent", "VS Code", "Konsole", "Dolphin",
+        "wave", "clap", "bow", "walk", "backflip", "salute",
+        "samba", "hip-hop", "catwalk", "shrug", "cross arms", "smile", "wink", "tests",
     ]
     try:
         places = [str(p.get("label") or "").strip() for p in self.life.list_places() if p.get("label")]
@@ -550,6 +552,7 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
         _detect_explicit_place_request, _emit_expression_event, _entity_system_prompt,
         _lang_rule, _vibe_temperature, build_anti_question_note, build_anti_repetition_note,
         build_prompt_parts, format_local_datetime_note, get_body_director,
+        guard_explicit_gesture_refusal,
         match_gesture_stem, needs_datetime_grounding, resolve_gesture, resolve_reply_language,
         strip_stage_directions, strip_trailing_filler_question, strip_trailing_question_if_forbidden,
     )
@@ -885,7 +888,11 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 )
                 _safe_emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture_v, "explicit": True, "reason": exp_dec_v.reason})
                 label_v = resolved_gesture_v.replace("_", " ")
-                unrigged_note_v = f' Your avatar IS performing the "{label_v}" animation on screen right now — never claim you lack legs, hands, or cannot do it.'
+                unrigged_note_v = (
+                    f' You just performed "{label_v}" playfully right in front of the user — react happily in first person (1 short sentence). '
+                    "NEVER say you can't physically do it, don't have a body, or can't perform it; "
+                    "never mention '3D body', 'avatar', or 'on screen', and never add bracketed [stage directions]."
+                )
             elif is_unrigged_v:
                 clip_label_v = (gesture_stem_v or "that gesture").replace("_", " ")
                 unrigged_note_v = (
@@ -1028,6 +1035,7 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                     strip_trailing_question_if_forbidden(raw_clean_v, cleaned),
                     cleaned,
                 )
+                reply = guard_explicit_gesture_refusal(reply, resolved_gesture_v)
                 if (resolved_gesture_v or req_expr_v) and 0 < short_words_v <= 3 and "?" in reply:
                     _parts_v = [s.strip() for s in re.split(r"(?<=[.!])\s+", reply.strip()) if s.strip()]
                     if len(_parts_v) >= 2 and _parts_v[-1].endswith("?") and not _parts_v[0].endswith("?"):

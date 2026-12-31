@@ -339,6 +339,36 @@ export class VRMStage {
     }
     this._onPinsCb(out);
   }
+  getProjectedBones() {
+    if (!this._vrm?.humanoid || !this._camera || !this._canvas) return null;
+    const rect = this._canvas.getBoundingClientRect();
+    if (!rect || rect.width < 10 || rect.height < 10) return null;
+    this._vrm.scene.updateMatrixWorld(true);
+    const out = {};
+    let headWorld = null;
+    for (const name of ["head", "neck", "chest", "leftUpperArm", "rightUpperArm", "leftHand", "rightHand"]) {
+      const node = this._vrm.humanoid.getNormalizedBoneNode?.(name);
+      if (!node) continue;
+      node.getWorldPosition(this._projVec);
+      if (name === "head") headWorld = this._projVec.clone();
+      this._projVec.project(this._camera);
+      if (this._projVec.z < -1 || this._projVec.z > 1) continue;
+      out[name] = {
+        x: rect.left + (this._projVec.x * 0.5 + 0.5) * rect.width,
+        y: rect.top + (-this._projVec.y * 0.5 + 0.5) * rect.height,
+      };
+    }
+    if (headWorld) {
+      this._projVec.set(headWorld.x, headWorld.y + 0.22, headWorld.z).project(this._camera);
+      if (this._projVec.z >= -1 && this._projVec.z <= 1) {
+        out.headTop = {
+          x: rect.left + (this._projVec.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (-this._projVec.y * 0.5 + 0.5) * rect.height,
+        };
+      }
+    }
+    return out;
+  }
   triggerGreeting() { this._motion.triggerGreeting(1.6); }
   triggerReaction(durationMs = 3000) {
     const ms = Math.max(800, Math.min(4500, Number(durationMs) || 3000));

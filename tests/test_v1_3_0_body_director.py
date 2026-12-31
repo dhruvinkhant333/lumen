@@ -24,10 +24,13 @@ from assistant.ui.body_director import (  # noqa: E402
 )
 from assistant.ui.chat_routing import (  # noqa: E402
     NO_STAGE_DIRECTION_RULE,
+    _dedup_history_for_prompt,
+    guard_explicit_gesture_refusal,
     strip_stage_directions,
     strip_trailing_filler_question,
     strip_trailing_question_if_forbidden,
 )
+from assistant.voice.stt import DEFAULT_STT_PROMPT  # noqa: E402
 from assistant.ui.chat_streaming import _stream_buffered_impl  # noqa: E402
 from assistant.ui.envelope import match_gesture_stem  # noqa: E402
 
@@ -100,6 +103,40 @@ class StageDirectionAndQuestionCleanupTests(unittest.TestCase):
         # Code blocks and inline code remain untouched verbatim.
         code_reply = "Try this:\n```python\n*smiles*\nClaps along happily.\n```\nAnd run `*waves*` safely."
         self.assertEqual(strip_stage_directions(code_reply), code_reply)
+        # Trailing/inline bracketed stage prose stripped; arrays, links, and code preserved.
+        leaked_cases = (
+            ("Let's groove! [hip hop animation playing on screen: energetic bounce]", "Let's groove!"),
+            ("Just chilling. [relaxed pose: subtle weight shift]", "Just chilling."),
+            ("Gotcha! [playful_tease: slight smirk toward you]", "Gotcha!"),
+            ("Aye aye! [playful salute: crisp hand raise]", "Aye aye!"),
+            ("Okay then. [crossed arms: confident stance]", "Okay then."),
+            ("Whoa! [eyes widen slightly in delight]", "Whoa!"),
+            ("I'm right here. [warm_care: gentle expression]", "I'm right here."),
+            ("Feeling the beat! [salsa rhythm plays on screen: hips swaying]", "Feeling the beat!"),
+        )
+        for raw, expected in leaked_cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(strip_stage_directions(raw), expected)
+        self.assertEqual(strip_stage_directions("Use items [1, 2, 3] and [0] here."), "Use items [1, 2, 3] and [0] here.")
+        self.assertEqual(strip_stage_directions("[Project Knowledge] file.py:1"), "[Project Knowledge] file.py:1")
+        self.assertEqual(strip_stage_directions("See [docs](https://example.com) for info."), "See [docs](https://example.com) for info.")
+        # History sanitization strips older leaked bracket prose so model won't copy it.
+        deduped = _dedup_history_for_prompt([
+            {"role": "user", "content": "dance"},
+            {"role": "assistant", "content": "Let's go! [hip hop animation playing on screen: energetic bounce]"},
+        ])
+        self.assertEqual(deduped[1]["content"], "Let's go!")
+
+    def test_extra_gesture_aliases_and_stt_prompt(self) -> None:
+        self.assertEqual(match_gesture_stem("Cross the arms"), "arms_crossed")
+        self.assertEqual(match_gesture_stem("Can you cross your arms?"), "arms_crossed")
+        self.assertEqual(match_gesture_stem("Clap for me."), "clap")
+        self.assertEqual(match_gesture_stem("Perform a hip-hop dance"), "hip_hop")
+        self.assertEqual(match_gesture_stem("Samba, Sambaa,"), "samba")
+        self.assertEqual(match_gesture_stem("Wave both hands"), "wave_both")
+        self.assertEqual(match_gesture_stem("Do a bow"), "bow")
+        for kw in ("wave", "clap", "bow", "walk", "backflip", "salute", "samba", "hip-hop", "catwalk", "shrug", "cross arms", "smile", "wink", "tests"):
+            self.assertIn(kw, DEFAULT_STT_PROMPT.lower())
 
     def test_stream_buffered_strips_leading_stage_direction(self) -> None:
         emitted: list[str] = []
@@ -179,6 +216,34 @@ class StageDirectionAndQuestionCleanupTests(unittest.TestCase):
         self.assertLessEqual(len(prompt.split()), 220)
         self.assertIn("3rd person or asterisks", prompt.lower())
         self.assertIn("never narrate", NO_STAGE_DIRECTION_RULE.lower())
+
+    def test_explicit_gesture_refusal_guard_and_dangling_tail_protection(self) -> None:
+        self.assertEqual(
+            guard_explicit_gesture_refusal(
+                "I can't physically do that, Leo. But I'm definitely ready to help you plan!",
+                "backflip",
+            ),
+            "Nailed that landing!",
+        )
+        self.assertEqual(
+            guard_explicit_gesture_refusal("I don't have a body to clap with.", "clap"),
+            "Right there with you!",
+        )
+        # Non-gesture turns remain completely untouched.
+        self.assertEqual(
+            guard_explicit_gesture_refusal("I can't physically do that right now.", None),
+            "I can't physically do that right now.",
+        )
+        # Non-refusal reply on gesture turn stays untouched.
+        self.assertEqual(
+            guard_explicit_gesture_refusal("Whoa, that was clean!", "backflip"),
+            "Whoa, that was clean!",
+        )
+        # Never strip trailing question if previous clause ends with a dangling word like "and".
+        self.assertEqual(
+            strip_trailing_filler_question("I can help you plan and. What's next?", "hi"),
+            "I can help you plan and. What's next?",
+        )
 
 
 class BodyDirectorTests(unittest.TestCase):

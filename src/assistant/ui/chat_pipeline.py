@@ -60,6 +60,7 @@ from assistant.ui.chat_routing import (
     build_prompt_parts,
     build_study_mode_note,
     format_local_datetime_note,
+    guard_explicit_gesture_refusal,
     needs_datetime_grounding,
     normalize_study_mode,
     resolve_reply_language,
@@ -355,7 +356,11 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
             )
             emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture, "explicit": True, "reason": exp_dec.reason})
             label = resolved_gesture.replace("_", " ")
-            unrigged_note = f' Your avatar IS performing the "{label}" animation on screen right now — never claim you lack legs, hands, or cannot do it.'
+            unrigged_note = (
+                f' You just performed "{label}" playfully right in front of the user — react happily in first person (1 short sentence). '
+                "NEVER say you can't physically do it, don't have a body, or can't perform it; "
+                "never mention '3D body', 'avatar', or 'on screen', and never add bracketed [stage directions]."
+            )
         elif is_unrigged:
             clip_label = (gesture_stem or "that gesture").replace("_", " ")
             unrigged_note = (
@@ -483,6 +488,7 @@ def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en"
                 message,
                 pending_confirm=(pending_slot is not None),
             )
+            reply = guard_explicit_gesture_refusal(reply, resolved_gesture)
             handled_early, reply, turn_expr = _run_truth_guard_retry(
                 self,
                 reply=reply, reg=reg, client=client, memory=memory,
