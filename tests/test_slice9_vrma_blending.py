@@ -150,7 +150,7 @@ class TestSlice9VrmaBlending(unittest.TestCase):
     def test_static_js_contracts_and_no_cdn(self) -> None:
         vrma_js = (STATIC_DIR / "vrm_vrma.js").read_text(encoding="utf-8")
         motion_js = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
-        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         presence_js = (STATIC_DIR / "presence.js").read_text(encoding="utf-8")
 
         for name, src in (
@@ -334,7 +334,7 @@ for (const ver of ["0", "1"]) {
     def test_vrma_blend_think_delay_and_gesture_routing_regressions(self) -> None:
         vrma_js = (STATIC_DIR / "vrm_vrma.js").read_text(encoding="utf-8")
         motion_js = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
-        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         presence_js = (STATIC_DIR / "presence.js").read_text(encoding="utf-8")
         app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
 
@@ -527,7 +527,7 @@ assert.equal(stopAllCalls, 1, "stopAllAction() must run only on dispose()");
         self.assertEqual(canonical_animation_name("breakdance.vrma"), "breakdance")
         self.assertEqual(canonical_animation_name("run_flip.vrma"), "run_flip")
 
-        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage_js = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_input.js").read_text(encoding="utf-8")
         self.assertIn("Math.max(0.45, Math.min(1.85,", stage_js)
         self.assertIn("Math.max(-0.75, Math.min(0.75,", stage_js)
         self.assertIn("fullBodyBias", stage_js)

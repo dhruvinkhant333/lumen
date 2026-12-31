@@ -104,7 +104,7 @@ class Milestone13ATests(unittest.TestCase):
             self.assertIn(tag, prompt)
 
     def test_static_js_compound_blending_blink_guard_idle_mouth_and_auto_relax(self) -> None:
-        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         motion = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
 
         for name, txt in (("vrm_stage.js", stage), ("vrm_motion.js", motion)):
@@ -118,7 +118,7 @@ class Milestone13ATests(unittest.TestCase):
         self.assertLessEqual(len(motion.splitlines()), 220)
 
         # Auto-blink guard during wink / high blink
-        self.assertIn('this._exprCanon === "wink" || baseBlink > 0.5', stage)
+        self.assertIn('stage._exprCanon === "wink" || baseBlink > 0.5', stage)
         # idleMouth guard so 5-viseme Kokoro lip-sync is never fought while speaking
         self.assertIn("mouthOpen >= 0.05", stage)
         self.assertIn("_idleMouthTarget", stage)
@@ -302,7 +302,7 @@ class Milestone13ATests(unittest.TestCase):
         self.assertIn("cycling through its facial expressions", seen_msgs[0][-2]["content"])
         self.assertIn("Do NOT pretend to do this arm/hand action", seen_msgs[1][-2]["content"])
 
-        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("playExpressionShowcase(", stage)
         self.assertIn("cancelShowcase()", stage)

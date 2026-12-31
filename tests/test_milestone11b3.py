@@ -18,7 +18,7 @@ class Milestone11B3Tests(unittest.TestCase):
     def test_game_engine_controller_and_spring_arm_static_audit(self) -> None:
         url_re = re.compile(r"https?://", re.IGNORECASE)
         world_src = (STATIC_DIR / "world_3d.js").read_text(encoding="utf-8")
-        stage_src = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage_src = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_input.js").read_text(encoding="utf-8")
         html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         pres_src = (STATIC_DIR / "presence.js").read_text(encoding="utf-8")
 

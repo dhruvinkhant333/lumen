@@ -129,7 +129,7 @@ class Milestone12FTests(unittest.TestCase):
         self.assertEqual(r_out["camera"], "room")
 
     def test_static_js_visemes_choreography_and_no_external_urls(self) -> None:
-        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        stage = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_expressions.js").read_text(encoding="utf-8")
         motion = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
         pres = (STATIC_DIR / "presence.js").read_text(encoding="utf-8")
         app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")

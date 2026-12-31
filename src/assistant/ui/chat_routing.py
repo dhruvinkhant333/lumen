@@ -1,0 +1,471 @@
+"""Routing, study-mode, prompt assembly, anti-repetition, anti-question, and history-dedup helpers."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from assistant.cli import build_system_prompt
+from assistant.config import Config
+from assistant.life.engine import LifeEngine, resolve_anchor_alias
+from assistant.ui.expression_policy import _detect_req_expr, _strip_expr_global
+from assistant.ui.voice_pipeline import _cfg_with
+
+_LANG_RULES = {
+    "en": "Reply in natural English only.",
+}
+
+_LANG_INLINE_TAGS = {
+    "en": "",
+}
+
+STUDY_MODES = ("off", "explore", "quiz", "debug")
+_STUDY_MODE_NOTES: dict[str, str] = {
+    "explore": "Study mode (Explore): Explain concepts step-by-step from first principles using indexed KB citations when available; keep answers clear and structured.",
+    "quiz": "Study mode (Quiz): Ask ONE focused, grounded question at a time from the topic/KB, wait for the user's answer, then grade concisely with the exact correction.",
+    "debug": "Study mode (Debug): Diagnose root cause first, cite exact file:line from KB if present, and give minimal verifiable fix steps.",
+}
+
+
+def normalize_study_mode(raw: Any, default: str = "off") -> str:
+    """Normalize study_mode to off/explore/quiz/debug."""
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in STUDY_MODES:
+            return val
+    return default if default in STUDY_MODES else "off"
+
+
+def build_study_mode_note(mode: Any) -> str:
+    """Return the compact transient system note for an active study mode (<= 35 words)."""
+    return _STUDY_MODE_NOTES.get(normalize_study_mode(mode), "")
+
+
+def _norm_lang(raw: Any, default: str = "en") -> str:
+    return "en"
+
+
+def _norm_req_lang(raw: Any, default: str = "en") -> str:
+    return "en"
+
+
+def resolve_reply_language(
+    user_text: str,
+    requested_lang: str = "en",
+    detected_stt_lang: str | None = None,
+) -> str:
+    """Pure English-only base: always resolves to 'en'."""
+    return "en"
+
+
+def _lang_rule(lang: str) -> str:
+    return _LANG_RULES[_norm_lang(lang)]
+
+
+def _lang_inline_tag(lang: str) -> str:
+    return _LANG_INLINE_TAGS[_norm_lang(lang)]
+
+
+_APP_ALIASES = {"vs code": "vscode", "code": "vscode", "file manager": "files", "explorer": "files", "calc": "calculator"}
+_EXPLICIT_OPEN_EN_RE = re.compile(r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+|my\s+)?([a-z][a-z0-9 _-]{1,24})[.!]*$", re.IGNORECASE)
+
+
+def _detect_entity_intent(text: str, life: LifeEngine) -> tuple[str, str, bool] | None:
+    """Detect English summon, portal bring, or portal dismiss commands.
+
+    Returns (action, entity_id, switch_world) where action in {'summon','portal_bring','portal_dismiss'}.
+    """
+    raw = text.strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    ents = life.entities.list_entities()
+    def _find_ent(frag: str = "") -> dict[str, Any] | None:
+        hay = frag.lower() if frag else low
+        for ent in ents:
+            for al in ent["aliases"]:
+                if re.search(rf"\b{re.escape(al)}\b", hay):
+                    return ent
+        return None
+    # Portal dismiss: "Send Paladin back" / "Dismiss Mochi"
+    if re.search(r"\b(?:send|dismiss|put)\b", low) and re.search(r"\b(?:back|home|away|dismiss)\b", low):
+        if (ent := _find_ent()) is not None:
+            return ("portal_dismiss", ent["id"], False)
+    # Portal bring: "Bring Paladin here" / "Bring Mochi through the portal"
+    if re.search(r"\b(?:bring|invite|summon)\b.{1,36}\b(?:here|portal|over|in)\b", low):
+        if (ent := _find_ent()) is not None:
+            return ("portal_bring", ent["id"], False)
+    # Direct address/summon: "Hey Paladin ..." / "Paladin help me ..." / "Switch to Paladin"
+    m_addr = re.match(r"^(?:hey|hi|yo|ok(?:ay)?|switch\s+to|talk\s+to|call)\s+([a-z0-9_-]+)\b", low)
+    if m_addr and (ent := _find_ent(m_addr.group(1))) is not None:
+        if ent["id"] != life.active_speaker or m_addr.group(0).startswith(("switch", "talk", "call")):
+            stay_here = bool(re.search(r"\bhere\b", low))
+            return ("summon", ent["id"], not stay_here)
+    first_tok = low.split()[0].strip(",.:!?") if low.split() else ""
+    if first_tok and (ent := _find_ent(first_tok)) is not None:
+        if ent["id"] != life.active_speaker:
+            stay_here = bool(re.search(r"\bhere\b", low))
+            return ("summon", ent["id"], not stay_here)
+    return None
+
+
+def build_prompt_parts(
+    static_prefix: str,
+    *,
+    mem_blk: str = "",
+    learn_part: str = "",
+    life_part: str = "",
+    vibe_part: str = "",
+    style_part: str = "",
+    anti_rep_part: str = "",
+) -> tuple[str, str]:
+    """Split system prompt cleanly into byte-stable Static Prefix FIRST and Dynamic Suffix LAST (KV cache friendly)."""
+    prefix = str(static_prefix or "").rstrip()
+    suffix = "".join(p for p in (mem_blk, learn_part, life_part, vibe_part, style_part, anti_rep_part) if p)
+    return prefix, suffix
+
+
+_DATE_TIME_QUERY_RE = re.compile(
+    r"\b(?:time|date|day|clock|today|tomorrow|yesterday|tonight|morning|afternoon|evening|"
+    r"calendar|schedule|reminder|year|month|weekend|what'?s\s+the\s+date|o'?clock)\b",
+    re.IGNORECASE,
+)
+_STOP_QUESTIONS_RE = re.compile(
+    r"\b(?:stop\s+(?:asking(?:\s+questions)?|questioning(?:\s+me)?)|"
+    r"no\s+(?:more\s+)?questions|"
+    r"don'?t\s+ask(?:\s+me)?|"
+    r"answer\s+only|just\s+(?:tell|answer)\s+me|"
+    r"tell\s+me\b[^.?!]{1,60}\bonly\b)\b",
+    re.IGNORECASE,
+)
+_SENT_BOUNDARY_Q_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def strip_trailing_question_if_forbidden(reply: str, user_text: str) -> str:
+    """Strip tacked-on trailing question sentence(s) only when the user explicitly forbade questions."""
+    text = str(reply or "").strip()
+    if not text or not _STOP_QUESTIONS_RE.search(str(user_text or "")):
+        return text
+    parts = [p.strip() for p in _SENT_BOUNDARY_Q_RE.split(text) if p.strip()]
+    if len(parts) < 2:
+        return text
+    trimmed = list(parts)
+    while len(trimmed) >= 2 and trimmed[-1].endswith("?"):
+        trimmed.pop()
+    return " ".join(trimmed) if len(trimmed) != len(parts) else text
+
+
+def needs_datetime_grounding(user_text: str) -> bool:
+    """Return True only when the user turn references time, dates, days, or scheduling."""
+    return bool(_DATE_TIME_QUERY_RE.search(str(user_text or "")))
+
+
+_ANTI_QUESTION_DIRECTIVE = "Keep the reply as a short, natural statement ending with a plain period."
+_GREETING_EXEMPT_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|heya|yo|sup|good\s+(?:morning|afternoon|evening|night))"
+    r"(?:[,\s]+(?:aria|paladin|mochi|there|friend))?[!.\s]*$",
+    re.IGNORECASE,
+)
+_CLARIFY_EXEMPT_RE = re.compile(
+    r"\b(?:remind(?:er)?|schedule|alarm)\b.{0,50}\b(?:yesterday|last\s+(?:week|month|year|night)|ago)\b"
+    r"|\b(?:yesterday|last\s+(?:week|month|year|night))\b.{0,50}\b(?:remind(?:er)?|schedule|alarm)\b"
+    r"|^(?:what|who|where)\s+(?:are|is|were|was)\s+(?:they|them|he|she|it|that|this|those|these)\b"
+    r"|^(?:what\s+happened\s+to\s+(?:it|them|him|her|that|this)|what\s+about\s+(?:them|him|her|it))\b",
+    re.IGNORECASE,
+)
+
+
+def build_anti_question_note(history: list[dict[str, Any]], user_text: str = "") -> str:
+    """Emit a brief natural statement cue on stop-request, prior assistant '?', or short non-greeting turns."""
+    raw = str(user_text or "").strip()
+    if _STOP_QUESTIONS_RE.search(raw):
+        return _ANTI_QUESTION_DIRECTIVE
+    if raw and (_GREETING_EXEMPT_RE.match(raw) or _CLARIFY_EXEMPT_RE.search(raw)):
+        return ""
+    assts = [_strip_expr_global(str(m.get("content") or "")).strip() for m in reversed(history or []) if str(m.get("role") or "").lower() == "assistant"]
+    if assts and assts[0].endswith("?"):
+        return _ANTI_QUESTION_DIRECTIVE
+    if raw and "?" not in raw and len(raw.split()) <= 4:
+        return _ANTI_QUESTION_DIRECTIVE
+    return ""
+
+
+def format_local_datetime_note(now_dt: Any | None = None) -> str:
+    """Return an explicit grounded local date/time line so the LLM never hallucinates dates."""
+    from datetime import datetime as _dt
+    dt = now_dt if now_dt is not None else _dt.now()
+    date_part = f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}, {dt.year}"
+    time_part = dt.strftime("%I:%M %p").lstrip("0")
+    return (
+        f"Current exact local date and time: {date_part}, {time_part} "
+        "(use this exact date/time whenever asked; never invent a date or time)."
+    )
+
+
+def _entity_system_prompt(cfg: Config, entity: dict[str, Any], *, lang: str | None = None) -> str:
+    """Build a persona-safe system prompt tailored to the active entity (English-clean when lang='en')."""
+    if entity["id"] == "aria":
+        return build_system_prompt(cfg, lang=lang)
+    if entity["kind"] == "pet":
+        return (
+            f"You are {entity['name']}, a playful companion pet ({entity['persona']}). "
+            "Respond in 1 tiny affectionate line (max ~15 words). Never write code, lists, or system actions."
+        )
+    ent_cfg = _cfg_with(
+        cfg,
+        persona_name=entity["name"],
+        persona_gender=entity.get("gender") or "neutral",
+        persona_tone=entity["persona"],
+    )
+    return build_system_prompt(ent_cfg, lang=lang)
+
+
+def _detect_explicit_app_request(text: str, apps_map: dict[str, list[str]]) -> tuple[str, dict[str, Any]] | None:
+    raw = text.strip()
+    if not raw or "?" in raw:
+        return None
+    m = _EXPLICIT_OPEN_EN_RE.match(raw)
+    if m is None:
+        return None
+    target = " ".join(m.group(1).strip().lower().split())
+    target = _APP_ALIASES.get(target, target)
+    return ("open_app", {"app": target}) if target in apps_map else None
+
+
+_PLACE_GO_EN_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)?"
+    r"(?:let'?s\s+go(?:\s+back)?\s+(?:to\s+)?(?:the\s+|your\s+|my\s+)?|"
+    r"go(?:\s+back)?\s+(?:to\s+)?(?:the\s+|your\s+|my\s+)?|"
+    r"switch(?:\s+scene|\s+world|\s+place)?\s+to\s+(?:the\s+|your\s+|my\s+)?|"
+    r"move(?:\s+over)?\s+to\s+(?:the\s+|your\s+|my\s+)?|"
+    r"take\s+me\s+to\s+(?:the\s+|your\s+|my\s+)?|"
+    r"head\s+(?:over\s+)?to\s+(?:the\s+|your\s+|my\s+)?|"
+    r"sit\s+(?:at|on|by)\s+(?:the\s+|your\s+|my\s+)?|"
+    r"stand\s+(?:at|on|by)\s+(?:the\s+|your\s+|my\s+)?|"
+    r"relax\s+(?:at|on|by)\s+(?:the\s+|your\s+|my\s+)?|"
+    r"lie\s+(?:down\s+)?on\s+(?:the\s+|your\s+|my\s+)?)"
+    r"([a-z0-9][a-z0-9 _-]{1,36}?)[.!]*$",
+    re.IGNORECASE,
+)
+_ANCHOR_ALIASES = {
+    "lounge": "bed", "lounge spot": "bed", "couch": "bed", "sofa": "bed",
+    "study": "desk", "study desk": "desk", "study table": "desk", "table": "desk",
+    "chair": "desk",
+}
+_FILLER_LEAD_RE = re.compile(r"^(?:(?:to|the|my|your)\s+)+", re.IGNORECASE)
+
+
+def _match_anchor(target: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
+    t = _FILLER_LEAD_RE.sub("", " ".join(target.lower().replace("_", " ").split())).strip()
+    if not t:
+        return None
+    hit = resolve_anchor_alias(t, anchors)
+    if hit is not None:
+        return hit
+    t_alias = _ANCHOR_ALIASES.get(t, t)
+    for a in anchors:
+        aid = a["id"].lower().replace("_", " ")
+        lbl = a["label"].lower().replace("_", " ")
+        if t in (aid, lbl) or t_alias in (aid, lbl) or (len(t) >= 3 and t in lbl.split()):
+            return a
+    return None
+
+
+def _detect_explicit_place_request(text: str, life: LifeEngine) -> tuple[str, dict[str, Any]] | None:
+    raw = text.strip()
+    if not raw or "?" in raw:
+        return None
+    m = _PLACE_GO_EN_RE.match(raw)
+    if m is None:
+        return None
+    target = " ".join(m.group(1).strip().lower().replace("_", " ").split())
+    if not target:
+        return None
+    if target in {"auto", "auto routine", "routine", "life routine"}:
+        return ("move_place", {"place": "auto"})
+    places = life.list_places()
+    # Match exact place id/label first
+    for p in places:
+        pid = p["id"].lower()
+        lbl = p["label"].lower()
+        if target == pid.replace("_", " ") or target == lbl or target == pid:
+            return ("move_place", {"place": p["id"]})
+    # Match anchor in active place first, then any other place
+    cur_pid = life.snapshot().get("place_id")
+    ordered = sorted(places, key=lambda p: 0 if p["id"] == cur_pid else 1)
+    for p in ordered:
+        hit = _match_anchor(target, p.get("anchors", []))
+        if hit is not None:
+            return ("move_place", {"place": p["id"], "anchor": hit["id"]})
+    return None
+
+
+def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any], lang: str = "en") -> str:
+    status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
+    if status == "denied":
+        return "Okay, cancelled."
+    if not tres.get("ok"):
+        err = str(tres.get("error") or status).strip()
+        if name == "open_app":
+            app = str(args.get("app") or "app")
+            return f"I couldn't open {app}: {err}"
+        return f"Couldn't run {name}: {err}"
+    if name == "open_app":
+        app = str(args.get("app") or "app")
+        return f"Done, I opened {app}."
+    if name == "open_url":
+        return "Opened the link."
+    if name == "set_reminder":
+        label = str(args.get("label") or "reminder").strip()
+        return f"Done, reminder set for {label}."
+    if name == "cancel_reminder":
+        return "Cancelled that reminder."
+    if name == "move_place":
+        anc = str(args.get("anchor") or args.get("place") or "").strip().lower()
+        if anc in {"desk", "study_desk", "chair", "study", "table", "study desk"}:
+            return "Over at the study desk now."
+        if anc in {"bed", "lounge", "lounge_spot", "couch", "sofa"}:
+            return "Heading over to relax a bit."
+        if anc in {"window"}:
+            return "Over by the window now."
+        msg = str(tres.get("result") or "").strip()
+        return msg or "Alright, I'm over there."
+    return str(tres.get("result") or "Done.").strip().splitlines()[0]
+
+
+def build_anti_repetition_note(history: list[dict[str, Any]], max_recent: int = 3) -> str:
+    """Ban repeated opening words and closing clauses from recent assistant replies."""
+    openers: list[str] = []
+    closers: list[str] = []
+    seen_open: set[str] = set()
+    seen_close: set[str] = set()
+    clause_re = re.compile(r"[^.!?\n]+[.!?]?")
+    for msg in reversed(history or []):
+        if str(msg.get("role") or "").lower() != "assistant":
+            continue
+        txt = _strip_expr_global(str(msg.get("content") or "")).strip()
+        words = [w.strip(".,!?:;\"'()[]{}") for w in txt.split() if w.strip(".,!?:;\"'()[]{}")]
+        if words:
+            op = " ".join(words[:2] if len(words) >= 2 else words[:1])
+            ok = op.lower()
+            if op and ok not in seen_open and len(openers) < max_recent:
+                seen_open.add(ok)
+                openers.append(op)
+        parts = [p.strip() for p in clause_re.findall(txt) if p.strip()]
+        if parts:
+            tail = re.sub(r"\s+", " ", parts[-1]).strip()
+            t_words = tail.split()
+            if len(t_words) > 6:
+                tail = " ".join(t_words[-5:])
+            ck = tail.lower().strip(".,!?:;\"'()[]{}")
+            if len(t_words) >= 2 and ck and ck not in seen_close and len(closers) < max_recent:
+                seen_close.add(ck)
+                closers.append(tail)
+        if len(openers) >= max_recent and len(closers) >= max_recent:
+            break
+    rules: list[str] = []
+    if openers:
+        rules.append("banned openers this turn: " + ", ".join(f'"{o}"' for o in openers))
+    if closers:
+        rules.append("banned closers this turn: " + ", ".join(f'"{c}"' for c in closers))
+    if not rules:
+        return ""
+    return f"Vary your phrasing — do NOT repeat recent openings or endings ({'; '.join(rules)})."
+
+
+def _vibe_temperature(vibe: str, *, has_tools: bool = False) -> float:
+    """Return sampling temperature tuned to turn vibe and tool/grounding usage."""
+    if has_tools:
+        return 0.30
+    v = str(vibe or "").strip().lower()
+    if v == "focused_sharp":
+        return 0.30
+    if v == "warm_care":
+        return 0.45
+    return 0.58
+
+
+_HIST_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _norm_hist_key(text: str) -> str:
+    cleaned = _strip_expr_global(str(text or "")).strip().lower()
+    return re.sub(r"\s+", " ", cleaned).strip(" .,!?:;\"'()[]{}")
+
+
+def _word_overlap(norm_a: str, norm_b: str) -> float:
+    wa, wb = set(norm_a.split()), set(norm_b.split())
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / max(len(wa), len(wb))
+
+
+def _dedup_history_for_prompt(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Deduplicate repeated assistant closers, clones, >=75% overlap replies, and expr-demo loops for prompt only."""
+    if not history:
+        return []
+    out: list[dict[str, str]] = []
+    seen_closers: set[str] = set()
+    recent_closers: list[str] = []
+    seen_asst_full: set[str] = set()
+    recent_asst_norms: list[str] = []
+    seen_short_asst: set[str] = set()
+    expr_demo_count = 0
+    for item in history:
+        role = str(item.get("role") or "")
+        content = str(item.get("content") or "")
+        if role.lower() != "assistant":
+            out.append({"role": role, "content": content})
+            continue
+        prev_is_user = bool(out and out[-1]["role"].lower() == "user")
+        prev_user_txt = out[-1]["content"] if prev_is_user else ""
+        prev_user_words = prev_user_txt.strip().split()
+        is_expr_demo = (
+            prev_is_user
+            and 1 <= len(prev_user_words) <= 2
+            and _detect_req_expr(prev_user_txt) is not None
+        )
+        if is_expr_demo:
+            if expr_demo_count >= 1:
+                out.pop()
+                continue
+            expr_demo_count += 1
+        stripped = _strip_expr_global(content).strip()
+        full_key = _norm_hist_key(stripped)
+        if not full_key:
+            out.append({"role": role, "content": content})
+            continue
+        sents = [s.strip() for s in _HIST_SENT_SPLIT_RE.split(stripped) if s.strip()]
+        deduped_txt = content.strip()
+        tail_key = _norm_hist_key(sents[-1]) if sents else ""
+        if len(sents) >= 2:
+            if len(tail_key.split()) >= 3:
+                if tail_key in recent_closers[-4:] or tail_key in seen_closers:
+                    deduped_txt = " ".join(sents[:-1]).strip()
+                else:
+                    seen_closers.add(tail_key)
+                recent_closers.append(tail_key)
+        else:
+            if len(tail_key.split()) >= 3:
+                if tail_key in recent_closers[-4:]:
+                    deduped_txt = ""
+                else:
+                    seen_closers.add(tail_key)
+                recent_closers.append(tail_key)
+        norm_after = _norm_hist_key(deduped_txt)
+        if not norm_after:
+            if prev_is_user and (is_expr_demo or len(prev_user_words) <= 2):
+                out.pop()
+            continue
+        words_after = norm_after.split()
+        near_dup = len(words_after) >= 3 and any(_word_overlap(norm_after, prev) >= 0.75 for prev in recent_asst_norms[-6:])
+        if (norm_after in seen_asst_full) or near_dup or (len(words_after) <= 2 and norm_after in seen_short_asst):
+            if prev_is_user and (near_dup or is_expr_demo or len(prev_user_words) <= 2 or _norm_hist_key(prev_user_txt) == _norm_hist_key(content)):
+                out.pop()
+            continue
+        seen_asst_full.add(norm_after)
+        recent_asst_norms.append(norm_after)
+        if len(words_after) <= 2:
+            seen_short_asst.add(norm_after)
+        out.append({"role": role, "content": deduped_txt})
+    return out

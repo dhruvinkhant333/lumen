@@ -467,7 +467,7 @@ class Milestone11ATests(unittest.TestCase):
         self.assertIn("[FILLERS] ready: 6/6 cached", logged)
 
     def test_vrm_stage_anime_cel_pose_and_snappy_mouth_settings(self) -> None:
-        src = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        src = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8") + "\n" + (STATIC_DIR / "vrm_lighting.js").read_text(encoding="utf-8")
         motion = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
         # Narrow flat anime FOV (24 deg)
         self.assertIn("PerspectiveCamera(24,", src)
