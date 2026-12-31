@@ -14,6 +14,7 @@ const CLOUDS = Array.from({ length: 5 }, (_, i) => ({ x: i * 0.24, y: 0.16 + (i 
 const MOTES = Array.from({ length: 24 }, (_, i) => ({ x: ((i * 37.9) % 100) / 100, y: ((i * 61.3) % 78) / 100, r: 0.9 + (i % 3) * 0.65, vx: 0.004 + (i % 4) * 0.002, p: i * 0.9 }));
 const EXTS = [".webp", ".png", ".jpg", ".jpeg"];
 const THINK_GESTURE_DELAY_MS = 1800;
+const AUDIO_SYNC_FALLBACK_MS = 900;
 
 function findFlatAsset(files, bases) {
   const lower = new Map(files.map((f) => [f.toLowerCase(), f]));
@@ -74,6 +75,10 @@ class PresenceController {
       this._pinCb(Number(x.toFixed(3)), Number(y.toFixed(3)), ev.clientX, ev.clientY, hit3d);
     };
     this._pinEls = new Map();
+    this._syncArmed = false;
+    this._syncFallbackTimer = null;
+    this._pendingSyncBeats = [];
+    this._turnGesturePlayed = false;
   }
 
   init(containerEl) {
@@ -282,20 +287,107 @@ class PresenceController {
   cancelThinkingTimer() {
     if (this._thinkTimer) { clearTimeout(this._thinkTimer); this._thinkTimer = null; }
   }
+  armAudioSync(fallbackMs = AUDIO_SYNC_FALLBACK_MS) {
+    this.cancelAudioSync();
+    this._syncArmed = true;
+    this._syncFallbackMs = Math.max(150, Number(fallbackMs) || AUDIO_SYNC_FALLBACK_MS);
+  }
+  _ensureAudioSyncFallback() {
+    if (this._syncFallbackTimer || !this._syncArmed) return;
+    const ms = this._syncFallbackMs || AUDIO_SYNC_FALLBACK_MS;
+    this._syncFallbackTimer = setTimeout(() => {
+      this._syncFallbackTimer = null;
+      this.flushAudioSync({ reason: "timeout" });
+    }, ms);
+  }
+  queueOrApplyExpression(name, blend = null, opts = {}) {
+    const cleanName = String(name || "neutral");
+    const immediate = Boolean(opts.immediate) || !this._syncArmed || cleanName.toLowerCase() === "thinking";
+    if (immediate) {
+      this.setExpression(cleanName, blend, opts);
+      if (cleanName.toLowerCase() !== "thinking" && opts.react !== false) {
+        this.triggerReaction(opts.reactMs || 3200);
+      }
+      return "immediate";
+    }
+    this._pendingSyncBeats.push({ type: "expression", name: cleanName, blend, opts });
+    this._ensureAudioSyncFallback();
+    return "queued";
+  }
+  queueOrApplyGesture(gesture, opts = {}) {
+    const clean = String(gesture || "").trim();
+    if (!clean) return false;
+    const immediate = Boolean(opts.immediate) || !this._syncArmed;
+    if (immediate) {
+      this.cancelThinkingTimer();
+      return this.playGesture(clean);
+    }
+    this._pendingSyncBeats.push({ type: "gesture", gesture: clean, opts });
+    this._ensureAudioSyncFallback();
+    return "queued";
+  }
+  flushAudioSync({ reason = "audio_start" } = {}) {
+    if (this._syncFallbackTimer) {
+      clearTimeout(this._syncFallbackTimer);
+      this._syncFallbackTimer = null;
+    }
+    this._syncArmed = false;
+    const queued = this._pendingSyncBeats;
+    this._pendingSyncBeats = [];
+    if (!queued.length) return 0;
+    this.cancelThinkingTimer();
+    let exprBeat = null;
+    let gestureBeat = null;
+    for (const b of queued) {
+      if (b.type === "expression") exprBeat = b;
+      else if (b.type === "gesture") gestureBeat = b;
+    }
+    if (this._vrm && typeof this._vrm.applySyncedBeat === "function" && (exprBeat || gestureBeat)) {
+      this._vrm.applySyncedBeat({
+        expression: exprBeat ? exprBeat.name : null,
+        blend: exprBeat ? exprBeat.blend : undefined,
+        gesture: gestureBeat ? gestureBeat.gesture : null,
+        reactMs: exprBeat?.opts?.reactMs || 3200,
+      });
+      if (exprBeat) this._expr = { name: String(exprBeat.name || "neutral"), blend: exprBeat.blend ?? null };
+    } else {
+      for (const b of queued) {
+        if (b.type === "expression") {
+          this.setExpression(b.name, b.blend, b.opts);
+          if (String(b.name || "").toLowerCase() !== "thinking" && b.opts?.react !== false) {
+            this.triggerReaction(b.opts?.reactMs || 3200);
+          }
+        } else if (b.type === "gesture") {
+          this.playGesture(b.gesture);
+        }
+      }
+    }
+    return queued.length;
+  }
+  cancelAudioSync() {
+    if (this._syncFallbackTimer) {
+      clearTimeout(this._syncFallbackTimer);
+      this._syncFallbackTimer = null;
+    }
+    this._syncArmed = false;
+    this._pendingSyncBeats = [];
+    this._turnGesturePlayed = false;
+  }
   setState(next) {
     this._state = String(next || "IDLE").toUpperCase();
     if (this._root) this._root.dataset.state = this._state;
     if (this._state === "THINKING") {
-      if (!this._thinkTimer) {
+      if (!this._thinkTimer && !this._turnGesturePlayed) {
         this._thinkTimer = setTimeout(() => {
           this._thinkTimer = null;
-          if (this._state === "THINKING" && this._vrm?.playGesture) {
+          if (this._state === "THINKING" && !this._turnGesturePlayed && this._vrm?.playGesture) {
             this._vrm.playGesture("think");
           }
         }, THINK_GESTURE_DELAY_MS);
       }
     } else {
       this.cancelThinkingTimer();
+      if (this._state === "IDLE") this._turnGesturePlayed = false;
     }
     if (this._vrm) this._vrm.setState(this._state);
     this._applyAssets();
@@ -331,7 +423,9 @@ class PresenceController {
   }
   playGesture(gesture) {
     this.cancelThinkingTimer();
-    return this._vrm && typeof this._vrm.playGesture === "function" ? this._vrm.playGesture(gesture) : false;
+    const ok = this._vrm && typeof this._vrm.playGesture === "function" ? this._vrm.playGesture(gesture) : false;
+    if (ok) this._turnGesturePlayed = true;
+    return ok;
   }
   async playGestureAsync(gesture) {
     this.cancelThinkingTimer();
@@ -714,6 +808,7 @@ class PresenceController {
 
   destroy() {
     this.cancelThinkingTimer();
+    this.cancelAudioSync();
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
     if (this._ro) { this._ro.disconnect(); this._ro = null; }
     window.removeEventListener("resize", this._onResize);

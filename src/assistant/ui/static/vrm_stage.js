@@ -356,7 +356,18 @@ export class VRMStage {
   playGesture(gesture) {
     const low = String(gesture || "").trim().toLowerCase();
     if (low && this._disabledAnimations.has(low)) return false;
-    return this._motion.playGesture ? this._motion.playGesture(gesture) : false;
+    const ok = this._motion.playGesture ? this._motion.playGesture(gesture) : false;
+    if (ok) this.triggerReaction(2800);
+    return ok;
+  }
+  applySyncedBeat({ expression = null, blend = undefined, gesture = null, reactMs = 3200 } = {}) {
+    let didGesture = false;
+    if (expression) this.setExpression(expression, blend, { react: false });
+    if (gesture) didGesture = Boolean(this.playGesture(gesture));
+    if ((expression && String(expression).toLowerCase() !== "thinking") || didGesture) {
+      this.triggerReaction(reactMs);
+    }
+    return didGesture;
   }
   async playGestureAsync(gesture) {
     const low = String(gesture || "").trim().toLowerCase();

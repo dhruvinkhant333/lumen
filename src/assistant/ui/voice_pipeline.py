@@ -545,10 +545,13 @@ def _build_stt_vocab_prompt(self, active_lang: str = "en") -> str:
 
 def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang: str, emit: EmitFn, *, route_fn: Callable[..., Any] | None = None) -> None:
     from assistant.ui.chat_pipeline import (
+        NO_STAGE_DIRECTION_RULE,
         _dedup_history_for_prompt, _detect_entity_intent, _detect_explicit_app_request,
-        _detect_explicit_place_request, _entity_system_prompt, _lang_rule, _vibe_temperature,
-        build_anti_question_note, build_anti_repetition_note, build_prompt_parts,
-        format_local_datetime_note, needs_datetime_grounding, resolve_reply_language,
+        _detect_explicit_place_request, _emit_expression_event, _entity_system_prompt,
+        _lang_rule, _vibe_temperature, build_anti_question_note, build_anti_repetition_note,
+        build_prompt_parts, format_local_datetime_note, get_body_director,
+        match_gesture_stem, needs_datetime_grounding, resolve_gesture, resolve_reply_language,
+        strip_stage_directions, strip_trailing_filler_question, strip_trailing_question_if_forbidden,
     )
     from assistant.voice.audio import _stop_process, play_pcm_stream, stop_active_playback
     from assistant.voice.fillers import (
@@ -814,9 +817,28 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             reply = _strip_expr_global(self._run_tool_and_reply(reg, client, explicit, effective_v, active_lang, emit, voice=True)).strip()
             voice_turn_expr = infer_expression(reply, effective_v)
         else:
+            def _safe_emit(ev: str, payload: dict[str, Any]) -> None:
+                with emit_lock:
+                    emit(ev, payload)
+            gesture_stem_v = match_gesture_stem(effective_v) or match_gesture_stem(cleaned)
             kb_blk, kb_hits = self._kb_hits(effective_v, reg) if active_ent["kind"] != "pet" else ("", [])
             if kb_hits: emit("kb", {"hits": kb_hits})
-            if filler_thread is None and self.thinking_fillers and not skip_tts and active_ent["kind"] != "pet":
+            is_showcase_v = _detect_expr_showcase(effective_v) or _detect_expr_showcase(cleaned)
+            req_expr_v = None if is_showcase_v else (_detect_req_expr(effective_v) or _detect_req_expr(cleaned))
+            is_unrigged_v = _detect_unrigged_body(effective_v) or _detect_unrigged_body(cleaned)
+            installed_clips_v = self.life.entities.list_animation_clips(ent_id) if (gesture_stem_v or is_unrigged_v or req_expr_v) else []
+            enabled_clips_v = [c for c in installed_clips_v if not c.get("disabled")]
+            available_gestures_v = (
+                {str(c.get("stem") or "").lower() for c in enabled_clips_v}
+                | {str(c.get("canonical") or "").lower() for c in enabled_clips_v}
+            )
+            resolved_gesture_v: str | None = None
+            if gesture_stem_v:
+                cand_v = resolve_gesture(gesture_stem_v, available=available_gestures_v)
+                if cand_v in available_gestures_v:
+                    resolved_gesture_v = cand_v
+            body_dir_v = get_body_director(self)
+            if filler_thread is None and self.thinking_fillers and not skip_tts and active_ent["kind"] != "pet" and not resolved_gesture_v:
                 use_think = False if intent_v["speak_mode"] in {"say_exact", "repeat_last"} else should_think_voice(effective_v, self.think_mode)
                 started = _start_filler_pair(ent_id, voice_cfg, active_lang, effective_v, wav_dur_f=wav_dur, use_think=use_think, kb_hit=bool(kb_hits))
                 if not started and filler_cache_miss and self._client_override is None:
@@ -846,9 +868,6 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             anti_rep_v = build_anti_repetition_note(history)
             anti_q_v = build_anti_question_note(history, effective_v)
             anti_rep_part_v = f"\n\n{anti_rep_v}" if anti_rep_v else ""
-            is_showcase_v = _detect_expr_showcase(effective_v) or _detect_expr_showcase(cleaned)
-            req_expr_v = None if is_showcase_v else (_detect_req_expr(effective_v) or _detect_req_expr(cleaned))
-            is_unrigged_v = _detect_unrigged_body(effective_v) or _detect_unrigged_body(cleaned)
             req_expr_note_v = (
                 " Your avatar IS currently cycling through its facial expressions on screen right now. React playfully in 1 short sentence."
                 if is_showcase_v else (
@@ -857,10 +876,25 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                     if req_expr_v else ""
                 )
             )
-            unrigged_note_v = (
-                " Do NOT pretend to do this arm/hand action; playfully say hand animations aren't rigged yet in 1 short sentence without repeating earlier closers."
-                if is_unrigged_v else ""
-            )
+            unrigged_note_v = ""
+            if resolved_gesture_v:
+                exp_dec_v = body_dir_v.select(
+                    entity_id=ent_id, user_text=effective_v, expression=(req_expr_v or vibe_v["expression_hint"]),
+                    entities=self.life.entities, explicit_gesture=resolved_gesture_v,
+                    installed_clips=installed_clips_v,
+                )
+                _safe_emit("gesture", {"entity_id": ent_id, "gesture": resolved_gesture_v, "explicit": True, "reason": exp_dec_v.reason})
+                label_v = resolved_gesture_v.replace("_", " ")
+                unrigged_note_v = f' Your avatar IS performing the "{label_v}" animation on screen right now — never claim you lack legs, hands, or cannot do it.'
+            elif is_unrigged_v:
+                clip_label_v = (gesture_stem_v or "that gesture").replace("_", " ")
+                unrigged_note_v = (
+                    f' Do NOT pretend to do this arm/hand action; the "{clip_label_v}" gesture clip is NOT loaded on disk yet. '
+                    "Warmly decline in 1 short sentence without repeating earlier closers."
+                )
+            short_words_v = len(str(effective_v or cleaned or "").strip().split())
+            if (resolved_gesture_v or req_expr_v) and 0 < short_words_v <= 3:
+                unrigged_note_v += " Reply in 1 playful short sentence ending with a period (no tacked-on question)."
             voice_turn_expr = req_expr_v or vibe_v["expression_hint"]
             voice_think = False if intent_v["speak_mode"] in {"say_exact", "repeat_last"} else (should_think_voice(effective_v, self.think_mode) and active_ent["kind"] != "pet")
             voice_hint_txt = _VOICE_REPLY_HINT
@@ -869,7 +903,7 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 learn_part=learn_part, life_part=life_part,
                 vibe_part=vibe_part_v, style_part=style_part_v, anti_rep_part=anti_rep_part_v,
             )
-            turn_rule_v = _lang_rule("en") + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
+            turn_rule_v = _lang_rule("en") + f" {NO_STAGE_DIRECTION_RULE}" + (f" {anti_q_v}" if anti_q_v else "") + req_expr_note_v + unrigged_note_v
             dyn_tail_v = dynamic_sys_v.strip()
             trailing_sys_v = f"{dyn_tail_v}\n\n{turn_rule_v}" if dyn_tail_v else turn_rule_v
             prompt_history_v = _dedup_history_for_prompt(history)
@@ -878,9 +912,6 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
             v_pipe_audio_sent = False
             v_ttft_ms = -1.0
             v_gen = self.playback_gen if filler_thread is not None else self.next_playback_gen()
-            def _safe_emit(ev: str, payload: dict[str, Any]) -> None:
-                with emit_lock:
-                    emit(ev, payload)
             t_lv = time.monotonic()
             if not skip_tts and eff_prov_v == "kokoro":
                 from assistant.voice.providers.kokoro_provider import KokoroSentenceStreamer
@@ -941,7 +972,7 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                 _safe_emit("expression_showcase", {"expressions": list(_SHOWCASE_EXPRS), "step_ms": 1400})
             elif req_expr_v:
                 expr_emitted_v = True
-                self._emit_expression_event(_safe_emit, ent_id, req_expr_v)
+                _emit_expression_event(self, _safe_emit, ent_id, req_expr_v, explicit=True)
             def _on_expr_v(name: str) -> None:
                 nonlocal expr_emitted_v, voice_turn_expr
                 if req_expr_v or is_showcase_v:
@@ -992,11 +1023,34 @@ def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang:
                     voice_turn_expr = infer_expression(reply, cleaned)
                     self._emit_expression_event(_safe_emit, ent_id, voice_turn_expr)
             else:
-                reply = _clean_assistant_reply(res.content)
+                raw_clean_v = strip_stage_directions(_clean_assistant_reply(res.content))
+                reply = strip_trailing_filler_question(
+                    strip_trailing_question_if_forbidden(raw_clean_v, cleaned),
+                    cleaned,
+                )
+                if (resolved_gesture_v or req_expr_v) and 0 < short_words_v <= 3 and "?" in reply:
+                    _parts_v = [s.strip() for s in re.split(r"(?<=[.!])\s+", reply.strip()) if s.strip()]
+                    if len(_parts_v) >= 2 and _parts_v[-1].endswith("?") and not _parts_v[0].endswith("?"):
+                        reply = " ".join(s for s in _parts_v if not s.endswith("?")).strip() or reply
                 if not expr_emitted_v:
                     inferred_v = infer_expression(reply, cleaned)
                     voice_turn_expr = inferred_v if inferred_v != "soft_smile" else vibe_v["expression_hint"]
-                    self._emit_expression_event(_safe_emit, ent_id, voice_turn_expr)
+                if not resolved_gesture_v and not is_unrigged_v and active_ent["kind"] != "pet":
+                    dec_v = body_dir_v.select(
+                        entity_id=ent_id, user_text=effective_v, reply_text=reply,
+                        expression=voice_turn_expr, entities=self.life.entities,
+                        explicit_gesture="",
+                    )
+                    voice_turn_expr = dec_v.expression
+                    if dec_v.gesture:
+                        _safe_emit("gesture", {
+                            "entity_id": ent_id,
+                            "gesture": dec_v.gesture,
+                            "explicit": False,
+                            "reason": dec_v.reason,
+                        })
+                if not expr_emitted_v:
+                    _emit_expression_event(self, _safe_emit, ent_id, voice_turn_expr)
                 if state != "stream" and reply and not (is_edge_batch and live_speaker is None):
                     emit("token", {"text": reply})
                     if live_speaker: live_speaker.feed(reply)

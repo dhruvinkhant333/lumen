@@ -1110,6 +1110,7 @@ async function sendChat(message, opts = {}) {
   if (!message || inFlightCount > 0) return;
   closeActiveEditBox();
   clearBeatTimers();
+  if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
   inFlightCount += 1;
   sendBtn.disabled = true;
   schedulePoll();
@@ -1151,23 +1152,39 @@ async function sendChat(message, opts = {}) {
       else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
       else if (ev === "voice_pending") {
         voicePending = true;
+        if (typeof AriaPresence.armAudioSync === "function" && data.voiced !== false) {
+          AriaPresence.armAudioSync(900);
+        }
         if (data.lang) turnLang = data.lang;
         if (data.vibe) turnVibe = data.vibe;
         if (!fullText) assistant.body.textContent = "Thinking...";
       } else if (ev === "expression") {
         clearBeatTimers();
-        AriaPresence.setExpression(data.name, data.blend);
-        if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+        const isUrgentExpr = Boolean(data.explicit) || String(data.name || "").toLowerCase() === "thinking";
+        if (typeof AriaPresence.queueOrApplyExpression === "function") {
+          AriaPresence.queueOrApplyExpression(data.name, data.blend, { immediate: isUrgentExpr, reactMs: 3200 });
+        } else {
+          AriaPresence.setExpression(data.name, data.blend);
+          if (!isUrgentExpr) AriaPresence.triggerReaction(3200);
+        }
       } else if (ev === "expression_showcase") {
         scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       } else if (ev === "expression_beats") {
         if (!voicePending) scheduleSilentBeats(data.beats || []);
       } else if (ev === "gesture") {
-        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
-        if (data.gesture) AriaPresence.playGesture(data.gesture);
+        if (data.gesture) {
+          const isImmediate = data.explicit !== false;
+          if (typeof AriaPresence.queueOrApplyGesture === "function") {
+            AriaPresence.queueOrApplyGesture(data.gesture, { immediate: isImmediate });
+          } else {
+            if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
+            AriaPresence.playGesture(data.gesture);
+          }
+        }
       } else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "audio_start") {
         clearBeatTimers();
+        if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "audio_start" });
         const finalTxt = (typeof data.text === "string" && data.text) ? data.text : fullText;
         if (data.stream && finalTxt) streamedText = finalTxt;
         else if (finalTxt) fullText = finalTxt;
@@ -1198,6 +1215,7 @@ async function sendChat(message, opts = {}) {
           }
         }
       } else if (ev === "audio_end" || ev === "audio_error") {
+        if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: ev });
         AriaPresence.setVisemes([]);
         AriaPresence.setAudioLevel(0);
         if (activeRevealCancel) activeRevealCancel();
@@ -1212,7 +1230,10 @@ async function sendChat(message, opts = {}) {
           assistant.wrap.className = "bubble error";
           assistant.body.textContent = data.message || "Could not play audio.";
         }
-      } else if (ev === "barge_in") handleBargeInEvent(data);
+      } else if (ev === "barge_in") {
+        if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
+        handleBargeInEvent(data);
+      }
       else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "thinking") {
         if (data.notice) assistant.body.textContent = data.notice;
@@ -1254,6 +1275,7 @@ async function sendChat(message, opts = {}) {
         if (data.lang) turnLang = data.lang;
         if (data.vibe) turnVibe = data.vibe;
         if (data.cancelled) {
+          if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
           AriaPresence.setVisemes([]);
           AriaPresence.setAudioLevel(0);
           if (activeRevealCancel) activeRevealCancel();
@@ -1262,13 +1284,15 @@ async function sendChat(message, opts = {}) {
           else if (assistant.body.textContent === "Thinking..." || !assistant.body.textContent) assistant.body.textContent = "Stopped.";
         } else if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
         else {
-          const finalReply = fullText || data.reply || streamedText || "";
+          if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "done" });
+          const serverReply = (typeof data.reply === "string" && data.reply.trim()) ? data.reply.trim() : "";
+          const finalReply = serverReply || fullText || streamedText || "";
           if (voicePending && finalReply && !revealed) {
             voicePending = false;
             revealed = true;
             renderFormattedText(assistant.body, finalReply);
             feed.scrollTop = feed.scrollHeight;
-          } else if (streamedText && finalReply && assistant.body.textContent !== finalReply) {
+          } else if (finalReply && (serverReply && serverReply !== (fullText || streamedText).trim() || (streamedText && assistant.body.textContent !== finalReply))) {
             renderFormattedText(assistant.body, finalReply);
             feed.scrollTop = feed.scrollHeight;
           } else if (!fullText && !streamedText && assistant.body.textContent === "Thinking...") {
@@ -1285,6 +1309,7 @@ async function sendChat(message, opts = {}) {
     if (hubOpen && openDrawerTab === "reminders") loadReminders();
   } catch (err) {
     if (err?.name === "AbortError") {
+      if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
       AriaPresence.setVisemes([]);
       AriaPresence.setAudioLevel(0);
       if (activeRevealCancel) activeRevealCancel();
@@ -1381,6 +1406,7 @@ function revealSyncedText(target, fullText, meta, onDone) {
 async function stopVoiceStream() {
   closeActiveEditBox();
   clearBeatTimers();
+  if (typeof AriaPresence.armAudioSync === "function") AriaPresence.armAudioSync(900);
   inFlightCount += 1;
   schedulePoll();
   let assistant = null;
@@ -1432,15 +1458,27 @@ async function stopVoiceStream() {
       else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
       else if (ev === "expression") {
         clearBeatTimers();
-        AriaPresence.setExpression(data.name, data.blend);
-        if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+        const isUrgentExpr = Boolean(data.explicit) || String(data.name || "").toLowerCase() === "thinking";
+        if (typeof AriaPresence.queueOrApplyExpression === "function") {
+          AriaPresence.queueOrApplyExpression(data.name, data.blend, { immediate: isUrgentExpr, reactMs: 3200 });
+        } else {
+          AriaPresence.setExpression(data.name, data.blend);
+          if (!isUrgentExpr) AriaPresence.triggerReaction(3200);
+        }
       }
       else if (ev === "expression_showcase") {
         scheduleExpressionShowcase(data.expressions || [], data.step_ms || 1400);
       }
       else if (ev === "gesture") {
-        if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
-        if (data.gesture) AriaPresence.playGesture(data.gesture);
+        if (data.gesture) {
+          const isImmediate = data.explicit !== false;
+          if (typeof AriaPresence.queueOrApplyGesture === "function") {
+            AriaPresence.queueOrApplyGesture(data.gesture, { immediate: isImmediate });
+          } else {
+            if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
+            AriaPresence.playGesture(data.gesture);
+          }
+        }
       }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
@@ -1450,6 +1488,7 @@ async function stopVoiceStream() {
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
       else if (ev === "audio_start") {
+        if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "audio_start" });
         if (data.expression) AriaPresence.setExpression(data.expression, undefined, { react: false });
         if (Array.isArray(data.visemes)) AriaPresence.setVisemes(data.visemes);
         startSynced(data);
@@ -1468,9 +1507,9 @@ async function stopVoiceStream() {
           }
         }
       }
-      else if (ev === "audio_end") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
-      else if (ev === "audio_error") { AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
-      else if (ev === "barge_in") handleBargeInEvent(data);
+      else if (ev === "audio_end") { if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "audio_end" }); AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "audio_error") { if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "audio_error" }); AriaPresence.setVisemes([]); AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "barge_in") { if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync(); handleBargeInEvent(data); }
       else if (ev === "tool" && assistant) {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`
@@ -1499,14 +1538,22 @@ async function stopVoiceStream() {
         if (typeof AriaPresence.cancelThinkingTimer === "function") AriaPresence.cancelThinkingTimer();
         AriaPresence.setAudioLevel(0);
         if (data.cancelled) {
+          if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
           AriaPresence.setVisemes([]);
           if (activeRevealCancel) activeRevealCancel();
           const partial = fullText || data.reply || streamedText || "";
           if (assistant) renderFormattedText(assistant.body, partial || "Stopped.");
         } else {
+          if (typeof AriaPresence.flushAudioSync === "function") AriaPresence.flushAudioSync({ reason: "done" });
+          const serverVReply = (typeof data.reply === "string" && data.reply.trim()) ? data.reply.trim() : "";
           if (!revealed && fullText) flushInstant();
-          if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
-          const finalVReply = fullText || data.reply || "";
+          if (assistant && serverVReply && serverVReply !== fullText.trim() && assistant.body.textContent !== serverVReply) {
+            renderFormattedText(assistant.body, serverVReply);
+            feed.scrollTop = feed.scrollHeight;
+          } else if (assistant && !fullText && assistant.body.textContent === "Thinking...") {
+            renderFormattedText(assistant.body, data.reply || "(empty reply)");
+          }
+          const finalVReply = serverVReply || fullText || "";
           if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
             attachBubbleFeedback(assistant, {
               userText: data.transcript || lastTranscript,
@@ -1521,6 +1568,7 @@ async function stopVoiceStream() {
     });
   } catch (err) {
     if (err?.name === "AbortError") {
+      if (typeof AriaPresence.cancelAudioSync === "function") AriaPresence.cancelAudioSync();
       AriaPresence.setVisemes([]);
       AriaPresence.setAudioLevel(0);
       if (activeRevealCancel) activeRevealCancel();

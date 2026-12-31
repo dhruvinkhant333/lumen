@@ -140,6 +140,118 @@ _STOP_QUESTIONS_RE = re.compile(
 )
 _SENT_BOUNDARY_Q_RE = re.compile(r"(?<=[.!?])\s+")
 
+NO_STAGE_DIRECTION_RULE = (
+    "Speak directly in first person; NEVER narrate your physical actions in third person or asterisks "
+    '(no "Claps along happily.", "Winks playfully.", "*smiles*", or "(waves)") because your 3D body already performs them on screen.'
+)
+
+_STAGE_VERB_BASE = (
+    r"clap|wink|wave|smile|grin|nod|shrug|laugh|giggle|chuckle|bow|salute|blush|sigh|"
+    r"facepalm|pout|smirk|tilt|dance|bounce|jump|stretch|yawn|cheer|beam|blink|squint|"
+    r"lean|gaze|glance|twirl|fidget|hug|applaud"
+)
+_STAGE_VERB_3P = (
+    r"claps|winks|waves|smiles|grins|nods|shrugs|laughs|giggles|chuckles|bows|salutes|"
+    r"blushes|sighs|facepalms|pouts|smirks|tilts|dances|bounces|jumps|stretches|yawns|"
+    r"cheers|beams|blinks|squints|leans|gazes|glances|twirls|fidgets|hugs|applauds"
+)
+_STAGE_VERB_ANY = rf"(?:{_STAGE_VERB_BASE})(?:s|es|ed|ing)?"
+_CODE_SPAN_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]*`)")
+_ASTERISK_STAGE_RE = re.compile(
+    rf"(?<!\*)\*\s*\(?\s*(?:{_STAGE_VERB_ANY})\b[^*\n]{{0,48}}\)?\s*\*(?!\*)",
+    re.IGNORECASE,
+)
+_PAREN_STAGE_RE = re.compile(
+    rf"\(\s*(?:{_STAGE_VERB_ANY})\b[^)\n]{{0,48}}\)",
+    re.IGNORECASE,
+)
+_STAGE_TAIL_WORD = (
+    r"(?:along|happily|warmly|playfully|softly|gently|slowly|lightly|cheerfully|"
+    r"excitedly|shyly|politely|knowingly|quietly|brightly|widely|proudly|sheepishly|"
+    r"awkwardly|eagerly|calmly|nervously|sweetly|fondly|broadly|slightly|briefly|"
+    r"emphatically|enthusiastically|sarcastically|teasingly|coyly|bashfully|firmly|"
+    r"back|away|hard|big|deeply|tightly|together|once|twice|a\s+bit|a\s+little|"
+    r"at\s+(?:you|me|the\s+camera|the\s+screen)|to\s+(?:you|me)|in\s+(?:agreement|approval|sync|rhythm)|"
+    r"with\s+(?:a\s+)?(?:smile|grin|wink|nod|laugh|chuckle|sigh|smirk|bow|wave)|"
+    r"her\s+(?:head|hands?|shoulders?|eyes?)|my\s+(?:head|hands?|shoulders?|eyes?)|"
+    r"(?:head|hands?|shoulders?)|and\s+(?:" + _STAGE_VERB_3P + r"))"
+)
+_BARE_STAGE_SENT_RE = re.compile(
+    rf"^(?:{_STAGE_VERB_3P})(?:\s+{_STAGE_TAIL_WORD}){{0,5}}[.!]*$",
+    re.IGNORECASE,
+)
+
+
+def strip_stage_directions(text: str) -> str:
+    """Strip *action*, (action), and standalone 3rd-person stage-direction narration outside code spans."""
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    parts = _CODE_SPAN_SPLIT_RE.split(raw)
+    out: list[str] = []
+    changed = False
+    for idx, seg in enumerate(parts):
+        if idx % 2 == 1:
+            out.append(seg)
+            continue
+        cleaned = _ASTERISK_STAGE_RE.sub(" ", seg)
+        cleaned = _PAREN_STAGE_RE.sub(" ", cleaned)
+        if cleaned != seg:
+            changed = True
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        # Check sentence-by-sentence for bare 3rd-person narration like "Claps along happily."
+        lines_out: list[str] = []
+        for line in cleaned.split("\n"):
+            l_strip = line.strip()
+            if not l_strip:
+                lines_out.append("")
+                continue
+            lead_ws = line[:len(line) - len(line.lstrip(" \t"))]
+            trail_ws = line[len(line.rstrip(" \t")):]
+            sents = _SENT_BOUNDARY_Q_RE.split(l_strip)
+            kept = [s.strip() for s in sents if s.strip() and not _BARE_STAGE_SENT_RE.match(s.strip())]
+            if len(kept) != len([s for s in sents if s.strip()]):
+                changed = True
+                if kept:
+                    lines_out.append(lead_ws + " ".join(kept) + trail_ws)
+            else:
+                lines_out.append(line)
+        rebuilt = "\n".join(lines_out)
+        if changed:
+            rebuilt = re.sub(r"\n{3,}", "\n\n", rebuilt)
+            rebuilt = re.sub(r"[ \t]{2,}", " ", rebuilt)
+            rebuilt = re.sub(r"[ \t]+([,.;!?])", r"\1", rebuilt)
+        out.append(rebuilt)
+    joined = "".join(out)
+    return joined.strip() if changed else raw.strip()
+
+
+_OPTIONS_OR_CLARIFY_RE = re.compile(
+    r"\b(?:options?|suggest|recommend|should\s+(?:i|we)|which\s+(?:one|is|should)|"
+    r"what\s+(?:should|can|could)\s+i|whether\s+to\b.{1,40}\bor\b|"
+    r"not\s+sure\s+(?:if|whether|which)\b|torn\s+between|can'?t\s+decide|"
+    r"help\s+me\s+(?:choose|decide|pick)|ideas?|brainstorm|trade[\s-]*offs?|"
+    r"pros\s+and\s+cons|your\s+(?:advice|take|opinion)|any\s+advice|"
+    r"compare|explain|debug|why\s+|how\s+)\b",
+    re.IGNORECASE,
+)
+_TRAILING_FILLER_Q_RE = re.compile(
+    r"^(?:what'?s\s+(?:your\s+(?:plan|move)|next|up|new|on\s+your\s+mind|going\s+on)|"
+    r"what\s+(?:is\s+your\s+(?:plan|move)|are\s+you\s+(?:up\s+to|working\s+on)|do\s+you\s+feel\s+like|else|about\s+you)|"
+    r"how'?s\s+(?:your\s+day|it\s+going|that\s+going|everything|life)|"
+    r"how\s+(?:are\s+you|are\s+things|about\s+you|is\s+your\s+day|did\s+it\s+go)|"
+    r"did\s+you\s+(?:want\s+to|manage\s+to|figure\s+out|get\s+a\s+chance)|"
+    r"anything\s+else|need\s+anything|wanna\s+(?:try|see|do|chat|talk|go)|"
+    r"want\s+(?:to\s+(?:chat|talk|see|try|learn\s+more|hear\s+more|dive\s+in|keep\s+going|get\s+started)|me\s+to\s+(?:help|do|show|run))|"
+    r"ready\s+to\s+(?:tackle|start|go|dive|jump|get\s+started|move)|shall\s+we\b|fancy\s+a\s+chat)\b",
+    re.IGNORECASE,
+)
+_NON_FILLER_Q_RE = re.compile(
+    r"\b(?:which\s+(?:file|one|app|time|day|date|folder|option)|what\s+time|when\s+(?:should|would|do)|"
+    r"confirm|proceed|overwrite|delete|remove|cancel|save\s+that|do\s+you\s+mean)\b",
+    re.IGNORECASE,
+)
+
 
 def strip_trailing_question_if_forbidden(reply: str, user_text: str) -> str:
     """Strip tacked-on trailing question sentence(s) only when the user explicitly forbade questions."""
@@ -153,6 +265,53 @@ def strip_trailing_question_if_forbidden(reply: str, user_text: str) -> str:
     while len(trimmed) >= 2 and trimmed[-1].endswith("?"):
         trimmed.pop()
     return " ".join(trimmed) if len(trimmed) != len(parts) else text
+
+
+_CASUAL_Q_ALLOW_STRIP_RE = re.compile(
+    r"^(?:what'?s|what\s+(?:are|is|do|did|about)|how'?s|how\s+(?:are|is|about|did)|"
+    r"want|wanna|would\s+you|do\s+you|did\s+you|are\s+you|have\s+you|can\s+i|"
+    r"shall\s+we|ready|anything|need|fancy|care\s+to)\b",
+    re.IGNORECASE,
+)
+
+
+def strip_trailing_filler_question(
+    reply: str,
+    user_text: str,
+    *,
+    pending_confirm: bool = False,
+) -> str:
+    """Drop tacked-on multi-sentence filler questions on casual/command turns unless advice/clarification applies."""
+    text = str(reply or "").strip()
+    if not text or pending_confirm or "```" in text:
+        return text
+    usr = str(user_text or "").strip()
+    if _STOP_QUESTIONS_RE.search(usr):
+        return strip_trailing_question_if_forbidden(text, usr)
+    if _CLARIFY_EXEMPT_RE.search(usr) or _OPTIONS_OR_CLARIFY_RE.search(usr):
+        return text
+    parts = [p.strip() for p in _SENT_BOUNDARY_Q_RE.split(text) if p.strip()]
+    if len(parts) < 2:
+        return text
+    user_asked_question = "?" in usr
+    trimmed = list(parts)
+    while len(trimmed) >= 2 and trimmed[-1].endswith("?"):
+        tail = trimmed[-1].strip()
+        if _NON_FILLER_Q_RE.search(tail):
+            break
+        is_filler = bool(_TRAILING_FILLER_Q_RE.search(tail))
+        is_casual_tackon = (
+            not user_asked_question
+            and "\u2014" not in tail
+            and bool(_CASUAL_Q_ALLOW_STRIP_RE.search(tail))
+        )
+        if is_filler or is_casual_tackon:
+            trimmed.pop()
+        else:
+            break
+    if not trimmed or len(trimmed) == len(parts):
+        return text
+    return " ".join(trimmed).strip() or text
 
 
 def needs_datetime_grounding(user_text: str) -> bool:

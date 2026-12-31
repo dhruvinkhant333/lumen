@@ -8,6 +8,7 @@ from typing import Any, Callable
 from assistant.life.vibe import build_expression_timeline
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
+from assistant.ui.chat_routing import strip_stage_directions
 from assistant.ui.expression_policy import (
     _EXPR_BUF_PREFIXES,
     _PARTIAL_INLINE_TAG_RE,
@@ -25,6 +26,30 @@ EmitFn = Callable[[str, dict[str, Any]], None]
 
 class _TurnCancelled(Exception):
     """Internal control-flow signal raised when an active turn is cancelled."""
+
+
+_LEADING_STAGE_START_RE = (
+    "claps", "winks", "waves", "smiles", "grins", "nods", "shrugs", "laughs",
+    "giggles", "chuckles", "bows", "salutes", "blushes", "sighs", "facepalms",
+    "pouts", "smirks", "tilts", "dances", "cheers", "beams", "applauds",
+)
+
+
+def _needs_stage_buffer(s: str) -> bool:
+    """Return True while leading streamed text might be an incomplete stage direction."""
+    if len(s) >= 72:
+        return False
+    if s.startswith("*") and not s.startswith("**"):
+        return "*" not in s[1:]
+    if s.startswith("("):
+        return ")" not in s[1:]
+    low = s.lower()
+    if any(v.startswith(low) for v in _LEADING_STAGE_START_RE) and " " not in low:
+        return True
+    first = low.split(None, 1)[0].rstrip(".,!?:;") if low else ""
+    if first in _LEADING_STAGE_START_RE:
+        return not any(ch in s for ch in ".!?\n")
+    return False
 
 
 def _stream_buffered_impl(
@@ -54,7 +79,11 @@ def _stream_buffered_impl(
         if not piece:
             return
         out = piece
-        if emitted_acc and emitted_acc[-1] in " \t" and out[0] in " \t":
+        if not emitted_acc:
+            out = out.lstrip(" \t")
+            if not out:
+                return
+        elif emitted_acc[-1] in " \t" and out[0] in " \t":
             out = out.lstrip(" \t")
             if not out:
                 return
@@ -152,7 +181,18 @@ def _stream_buffered_impl(
             buf.clear()
             if rest:
                 _emit_clean(rest)
+        elif _needs_stage_buffer(s):
+            return
         else:
+            cleaned_lead = strip_stage_directions(c)
+            if cleaned_lead != c.strip() and not cleaned_lead:
+                state = "stream"
+                buf.clear()
+                return
+            if cleaned_lead != c.strip():
+                if c[-1].isspace() and cleaned_lead and not cleaned_lead[-1].isspace():
+                    cleaned_lead += " "
+                c = cleaned_lead
             state = "stream"
             buf.clear()
             _emit_clean(c)
@@ -186,8 +226,10 @@ def _stream_buffered_impl(
             expr_sent = True
             on_expr(chosen_expr)
         if rest and not leftover.lstrip().startswith("{"):
-            state = "stream"
-            _emit_clean(rest, flush=True)
+            clean_rest = strip_stage_directions(rest)
+            if clean_rest:
+                state = "stream"
+                _emit_clean(clean_rest, flush=True)
         buf.clear()
     elif not expr_sent and res.ok and res.content:
         expr_name, _rest = extract_expression_tag(res.content)
@@ -222,12 +264,15 @@ def _stream_buffered(
     )
 
 
-def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str) -> None:
+def _emit_expression_event(self, emit: EmitFn, entity_id: str, expr_name: str, *, explicit: bool = False) -> None:
     expr_map = self.life.entities.load_expressions(entity_id)
     key = str(expr_name or "soft_smile").strip().lower()
     canon = _resolve_expr(key)
     spec = expr_map.get(key) or expr_map.get(canon) or expr_map.get("soft_smile") or expr_map.get("neutral") or {"blend": {"neutral": 1.0}, "head_tilt": 0.0}
-    emit("expression", {"name": key, "recipe": canon, "blend": spec})
+    payload: dict[str, Any] = {"name": key, "recipe": canon, "blend": spec}
+    if explicit:
+        payload["explicit"] = True
+    emit("expression", payload)
 
 
 def _apply_envelope_meta(self, meta: dict[str, Any], emit: EmitFn, ent_id: str) -> bool:
